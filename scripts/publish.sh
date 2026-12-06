@@ -31,7 +31,11 @@ for plan in "${plans[@]}"; do
     [[ ${#apks[@]} == 5 ]]
     docker run --rm --network none --user "$(id -u):$(id -g)" \
         -v "$bundle:/batch" -v "$key_dir:/sign:ro" "$signer" \
-        sh -c 'apk adbsign --reset-signatures --sign-key /sign/private.pem /batch/*.apk'
+        sh -ec '
+            for file in /batch/*.apk; do
+                apk --allow-untrusted adbsign --reset-signatures --sign-key /sign/private.pem "$file"
+            done
+        '
     docker run --rm --network none \
         -v "$bundle:/batch:ro" -v "$repo/keys:/keys:ro" "$signer" \
         sh -c 'apk --keys-dir /keys verify /batch/*.apk'

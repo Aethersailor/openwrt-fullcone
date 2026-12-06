@@ -63,8 +63,10 @@ EOF
 [[ $(git -C feeds/luci rev-parse HEAD) == "$luci_commit" ]]
 [[ $(git -C feeds/packages rev-parse HEAD) == "$packages_commit" ]]
 
-patch_set=25.12
-[[ $version != SNAPSHOT ]] || patch_set=main
+patch_set=main
+if grep -Fqx 'PKG_VERSION:=1.1.6' feeds/base/network/utils/nftables/Makefile; then
+    patch_set=25.12
+fi
 for recipe in libs/libnftnl network/utils/nftables; do
     name=${recipe##*/}
     directory="feeds/base/$recipe"

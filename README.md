@@ -4,7 +4,7 @@
 
 | 渠道 | 首批目标 |
 | --- | --- |
-| OpenWrt 25.12.6 | `x86/64`、`rockchip/armv8` |
+| 官方最新正式版 | `x86/64`、`rockchip/armv8` |
 | 官方主线 SNAPSHOT | `x86/64`、`rockchip/armv8` |
 
 R66S 和 NanoPi R2S 从同一固件批次的 `rockchip/armv8` Release 选包。请同时匹配设备的 **目标、固件 revision 和完整内核 ABI**。每批 APK 均有签名和 SHA-256 清单。正式版、主线 SNAPSHOT 分开发布，历史批次保留原标签。
@@ -51,7 +51,7 @@ sh fullcone disable
 
 ## 构建和来源
 
-[Actions](https://github.com/Aethersailor/openwrt-fullcone/actions/workflows/build.yml) 定时发现主线 SNAPSHOT，也支持手动选择 25.12 系列的准确版本。每个目标独立构建。输入以 OpenWrt 构建公钥签名的校验文件、SDK SHA-256 和 feed 提交锁定。发布前核对 APK 架构、kmod 的完整 `kernel=` 依赖和模块 vermagic。修改目标可更新 `targets.json`，并核对 SDK、模块配置和实机兼容性。
+[Actions](https://github.com/Aethersailor/openwrt-fullcone/actions/workflows/build.yml) 定时从官方入口发现最新正式版和主线 SNAPSHOT，也支持手动选择渠道和目标。已发布的同批软件包会跳过。每个目标独立构建。输入以 OpenWrt 构建公钥签名的校验文件、SDK SHA-256 和 feed 提交锁定。发布前核对 APK 架构、kmod 的完整 `kernel=` 依赖和模块 vermagic。修改目标可更新 `targets.json`，并核对 SDK、模块配置和实机兼容性。
 
 - 内核实现使用 [nft-fullcone](https://github.com/fullcone-nat-nftables/nft-fullcone/tree/07d93b626ce5ea885cd16f9ab07fac3213c355d9)，按 GPL-2.0-only 发布。内核 API 补丁及两套用户态补丁来自 ImmortalWrt，经 [akorshun/fullcone-openwrt](https://github.com/akorshun/fullcone-openwrt/tree/25dda6e742d8aa59143a12f3952d75b2d823d570) 适配到官方 SDK。端口池支持使用 [ImmortalWrt 的修复](https://github.com/immortalwrt/immortalwrt/commit/d42cc475c60e12a2031d0f39c02e7a265458eb56)。
 - 三个核心包的 SDK 构建流程参考 [jesset 的 x86/64 工作流](https://github.com/jesset/fullcone-openwrt/blob/7fe48aa99daaa392d70573e1497d3a8b77dc012e/.github/workflows/build-25.12.6-x86-64.yml)。

@@ -45,6 +45,6 @@ for name in kmod-nft-fullcone libnftnl11 nftables-json luci-app-fullcone luci-i1
     set -- "$@" "./$file"
 done
 
+apk --keys-dir "$(pwd)" verify "$@"
 cp openwrt-fullcone.pem /etc/apk/keys/openwrt-fullcone.pem
-apk verify "$@"
 apk add "$@"

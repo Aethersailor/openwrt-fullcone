@@ -14,7 +14,7 @@ if [[ $version == SNAPSHOT ]]; then
     channel=main
     directory="https://downloads.openwrt.org/snapshots/targets/$target"
     prefix="openwrt-sdk-$slug"
-elif [[ $version =~ ^25\.12\.[0-9]+$ ]]; then
+elif [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     channel=release
     directory="https://downloads.openwrt.org/releases/$version/targets/$target"
     prefix="openwrt-sdk-$version-$slug"

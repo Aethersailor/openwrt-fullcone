@@ -3,25 +3,20 @@ name: Build FullCone APKs
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Official OpenWrt version or SNAPSHOT
-        type: string
-        default: SNAPSHOT
-        required: true
-      target:
-        description: Official build target
+      channel:
+        description: Official OpenWrt channel
         type: choice
         options:
-          - all
-          - x86/64
-          - rockchip/armv8
+          - both
+          - release
+          - snapshot
+        default: both
+      target:
+        description: Official build target or all
+        type: string
         default: all
-      publish:
-        description: Sign and publish GitHub Release assets
-        type: boolean
-        default: true
       draft:
-        description: Keep signed Releases as drafts for review
+        description: Keep signed Releases as drafts
         type: boolean
         default: false
   schedule:
@@ -31,13 +26,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: fullcone-${{ inputs.version || 'SNAPSHOT' }}
+  group: fullcone-build
   cancel-in-progress: false
 
 jobs:
   discover:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -48,9 +43,8 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version || 'SNAPSHOT' }}
+          CHANNEL: ${{ inputs.channel || 'both' }}
           TARGET: ${{ inputs.target || 'all' }}
-          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
         run: |
           plan_dir="$RUNNER_TEMP/fullcone-plan"
           mkdir -p "$plan_dir"
@@ -60,20 +54,43 @@ jobs:
             targets=("$TARGET")
           fi
 
-          if [[ $PUBLISH == true ]]; then
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              --jq '.[] | select(.draft == false) | .tag_name' > "$plan_dir/published"
-          fi
-
-          for target in "${targets[@]}"; do
-            id=${target//\//-}
-            scripts/discover.sh "$VERSION" "$target" "$plan_dir/$id" > "$plan_dir/$id.json"
-            tag=$(jq -er .tag "$plan_dir/$id.json")
-            if [[ -f "$plan_dir/published" ]] && grep -Fxq "$tag" "$plan_dir/published"; then
-              echo "Already published: $tag"
-              rm -- "$plan_dir/$id.json"
+          versions=()
+          if [[ $CHANNEL != snapshot ]]; then
+            curl -fsSL --retry 3 --max-time 45 https://downloads.openwrt.org/ \
+              > "$plan_dir/openwrt.html"
+            stable=$(sed -n '/<h2>Stable Release<\/h2>/,/<h3>Old Stable Release<\/h3>/p' \
+              "$plan_dir/openwrt.html" |
+              sed -nE 's@.*href="(/|https://downloads\.openwrt\.org/)?releases/([0-9]+\.[0-9]+\.[0-9]+)/targets/".*@\2@p')
+            if [[ ! $stable =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo 'Could not identify the current official stable release.' >&2
+              exit 1
             fi
+            echo "Current OpenWrt release: $stable"
+            versions+=("$stable")
+          fi
+          [[ $CHANNEL == release ]] || versions+=(SNAPSHOT)
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' > "$plan_dir/published"
+
+          resolved=0
+          for version in "${versions[@]}"; do
+            for target in "${targets[@]}"; do
+              id="$version-${target//\//-}"
+              if ! scripts/discover.sh "$version" "$target" "$plan_dir/$id" > "$plan_dir/$id.json"; then
+                rm -- "$plan_dir/$id.json"
+                echo "::warning::Official SDK metadata unavailable for $version $target"
+                continue
+              fi
+              resolved=$((resolved + 1))
+              tag=$(jq -er .tag "$plan_dir/$id.json")
+              if grep -Fxq "$tag" "$plan_dir/published"; then
+                echo "Already published: $tag"
+                rm -- "$plan_dir/$id.json"
+              fi
+            done
           done
+          [[ $resolved -gt 0 ]]
 
           shopt -s nullglob
           matrix=$(jq -sc '.' "$plan_dir/"*.json < /dev/null)
@@ -109,7 +126,7 @@ jobs:
           scripts/build.sh "$RUNNER_TEMP/fullcone-plan.json" "$RUNNER_TEMP/bundle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: batch-${{ matrix.batch.target_id }}
+          name: batch-${{ matrix.batch.version }}-${{ matrix.batch.target_id }}
           path: ${{ runner.temp }}/bundle/
           if-no-files-found: error
           retention-days: 14
@@ -118,8 +135,7 @@ jobs:
     needs: [discover, build]
     if: >-
       !cancelled() && needs.discover.result == 'success' &&
-      needs.discover.outputs.matrix != '[]' &&
-      (github.event_name == 'schedule' || inputs.publish)
+      needs.discover.outputs.matrix != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
