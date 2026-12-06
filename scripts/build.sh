@@ -136,6 +136,8 @@ for name in kmod-nft-fullcone libnftnl11 nftables-json luci-app-fullcone luci-i1
     fi
 
     filename=${file##*/}
+    # Keep the manifest and GitHub Release attachment names identical.
+    filename=${filename//[^a-zA-Z0-9._-]/.}
     cp -- "$file" "$out/$filename"
     jq -c --arg file "$filename" '{name, version, arch, depends, file:$file}' \
         <<< "$info" >> "$work/apk-info.jsonl"
