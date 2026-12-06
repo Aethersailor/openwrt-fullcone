@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-set -eu
+set -e
 
 directory=/etc/openwrt-fullcone
 sections='fullcone_srcnat fullcone_dstnat fullcone_forward'

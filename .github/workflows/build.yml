@@ -15,10 +15,6 @@ on:
         description: Official build target or all
         type: string
         default: all
-      draft:
-        description: Keep signed Releases as drafts
-        type: boolean
-        default: false
   schedule:
     - cron: '41 0,6,12,18 * * *'
 
@@ -152,5 +148,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
-          DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
         run: scripts/publish.sh "$RUNNER_TEMP/batches"

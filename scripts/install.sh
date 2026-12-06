@@ -47,4 +47,7 @@ done
 
 apk --keys-dir "$(pwd)" verify "$@"
 cp openwrt-fullcone.pem /etc/apk/keys/openwrt-fullcone.pem
+if [ "$install_luci" = --luci ]; then
+    set -- "$@" luci
+fi
 apk add "$@"

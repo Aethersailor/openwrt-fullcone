@@ -11,7 +11,6 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 version=$(jq -er .version "$plan")
-revision=$(jq -er .revision "$plan")
 expected_commit=$(jq -er .openwrt_commit "$plan")
 luci_commit=$(jq -er .luci_commit "$plan")
 packages_commit=$(jq -er .packages_commit "$plan")

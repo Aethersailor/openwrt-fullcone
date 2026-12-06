@@ -25,7 +25,7 @@ R66S 和 NanoPi R2S 从同一固件批次的 `rockchip/armv8` Release 选包。�
 
 ```sh
 sh install.sh
-# 安装核心包和简体中文 LuCI
+# 安装核心包、官方 LuCI 和简体中文 FullCone 页面
 sh install.sh --luci
 ```
 

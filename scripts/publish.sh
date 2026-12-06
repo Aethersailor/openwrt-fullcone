@@ -67,7 +67,5 @@ EOF
 
     gh release upload "$tag" --clobber "${apks[@]}" "$bundle/SHA256SUMS" \
         "$bundle/fullcone" "$bundle/install.sh" "$bundle/manifest.json" "$bundle/openwrt-fullcone.pem"
-    if [[ ${DRAFT:-false} != true ]]; then
-        gh release edit "$tag" --draft=false "${args[@]}"
-    fi
+    gh release edit "$tag" --draft=false "${args[@]}"
 done
