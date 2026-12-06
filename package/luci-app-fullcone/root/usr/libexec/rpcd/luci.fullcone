@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+
+case "${1:-}" in
+    list)
+        printf '%s\n' '{"status":{},"enable":{"zone":"","source":"","ports":""},"disable":{}}'
+        ;;
+    call)
+        if [ "${2:-}" = status ]; then
+            exec /usr/libexec/fullcone status
+        fi
+
+        . /usr/share/libubox/jshn.sh
+        code=0
+        case "${2:-}" in
+            enable)
+                json_load "$(cat)"
+                zone= source= ports=
+                json_get_vars zone source ports
+                output=$(/usr/libexec/fullcone enable "$zone" "$source" "$ports" 2>&1) || code=$?
+                ;;
+            disable)
+                output=$(/usr/libexec/fullcone disable 2>&1) || code=$?
+                ;;
+            *) exit 1 ;;
+        esac
+        json_init
+        json_add_int code "$code"
+        json_add_string output "$output"
+        json_dump
+        ;;
+    *) exit 1 ;;
+esac

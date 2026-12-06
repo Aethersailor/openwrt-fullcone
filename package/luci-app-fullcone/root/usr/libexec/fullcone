@@ -1,0 +1,180 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+
+directory=/etc/openwrt-fullcone
+sections='fullcone_srcnat fullcone_dstnat fullcone_forward'
+fragments='srcnat.nft dstnat.nft forward.nft settings.json'
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+status() {
+    enabled=1
+    for section in $sections; do
+        [ "$(uci -q get "firewall.$section.enabled")" = 1 ] || enabled=0
+    done
+
+    . /usr/share/libubox/jshn.sh
+    zone=wan
+    source=
+    ports=
+    if [ -s "$directory/settings.json" ]; then
+        json_load "$(cat "$directory/settings.json")"
+        json_get_vars zone source ports
+    fi
+    active=0
+    if nft list chain inet fw4 "srcnat_$zone" 2>/dev/null | grep -Fq 'comment "OpenWrt FullCone SNAT"' &&
+       nft list chain inet fw4 dstnat 2>/dev/null | grep -Fq 'comment "OpenWrt FullCone DNAT"' &&
+       nft list chain inet fw4 "forward_$zone" 2>/dev/null | grep -Fq 'comment "OpenWrt FullCone forward"'; then
+        active=1
+    fi
+    json_init
+    json_add_boolean enabled "$enabled"
+    json_add_boolean active "$active"
+    if [ -d /sys/module/nft_fullcone ]; then
+        json_add_boolean loaded 1
+    else
+        json_add_boolean loaded 0
+    fi
+    json_add_string zone "$zone"
+    json_add_string source "$source"
+    json_add_string ports "$ports"
+    json_dump
+}
+
+validate() {
+    case "$zone" in
+        ''|[0-9]*|*[!a-zA-Z0-9_]*) fail 'Invalid WAN zone name.' ;;
+    esac
+    case "$source" in
+        ''|*[!0-9./]*) fail 'Enter one IPv4 address or CIDR.' ;;
+    esac
+    printf '%s\n' "$ports" | grep -Eq '^[0-9]{1,5}-[0-9]{1,5}$' ||
+        fail 'Enter a UDP port range such as 40000-44999.'
+    low=${ports%-*}
+    high=${ports#*-}
+    [ "$low" -ge 1024 ] && [ "$low" -le "$high" ] && [ "$high" -le 65535 ] ||
+        fail 'Use an ascending port range within 1024–65535.'
+
+    for section in $(uci -q show firewall | sed -n 's/^\([^=]*\)=zone$/\1/p'); do
+        [ "$(uci -q get "$section.name")" = "$zone" ] || continue
+        [ "$(uci -q get "$section.masq")" = 1 ] || fail 'IPv4 masquerading is disabled in the selected zone.'
+        [ -z "$(uci -q get "$section.masq_src")$(uci -q get "$section.masq_dest")" ] ||
+            fail 'The selected zone has custom masquerading restrictions.'
+        return
+    done
+    fail 'The selected WAN zone does not exist.'
+}
+
+add_include() {
+    uci batch <<EOF
+set firewall.$1=include
+set firewall.$1.type=nftables
+set firewall.$1.path=$directory/$2.nft
+set firewall.$1.position=$3
+set firewall.$1.chain=$4
+set firewall.$1.enabled=1
+EOF
+}
+
+write_rules() {
+    mkdir -p "$directory"
+    cat > "$directory/srcnat.nft" <<EOF
+iifname != \$${zone}_devices ip saddr $source meta l4proto udp counter fullcone to :$ports comment "OpenWrt FullCone SNAT"
+EOF
+    cat > "$directory/dstnat.nft" <<EOF
+iifname \$${zone}_devices meta nfproto ipv4 fib daddr type local udp dport $ports counter fullcone comment "OpenWrt FullCone DNAT"
+EOF
+    cat > "$directory/forward.nft" <<EOF
+ip daddr $source meta l4proto udp ct status dnat ct original proto-dst $ports counter accept comment "OpenWrt FullCone forward"
+EOF
+    add_include fullcone_srcnat srcnat chain-prepend "srcnat_$zone"
+    add_include fullcone_dstnat dstnat chain-append dstnat
+    add_include fullcone_forward forward chain-append "forward_$zone"
+}
+
+cleanup() {
+    result=$?
+    trap - EXIT
+    if [ "$result" -ne 0 ] && [ "$changed" = 1 ]; then
+        uci -q revert firewall || :
+        cp -p "$backup/firewall" /etc/config/firewall || :
+        for fragment in $fragments; do
+            if [ -e "$backup/$fragment" ]; then
+                cp -p "$backup/$fragment" "$directory/$fragment" || :
+            else
+                rm -f -- "$directory/$fragment" || :
+            fi
+        done
+        if [ "$reload_attempted" = 1 ]; then
+            /etc/init.d/firewall reload >&2 || printf '%s\n' 'Restoring firewall rules failed.' >&2
+        fi
+    fi
+    for name in firewall $fragments; do
+        rm -f -- "$backup/$name"
+    done
+    rmdir -- "$backup"
+    exit "$result"
+}
+
+apply() {
+    [ -z "$(uci changes firewall)" ] || fail 'Apply or discard pending firewall changes first.'
+    umask 077
+    backup=$(mktemp -d /tmp/openwrt-fullcone.XXXXXX)
+    changed=0
+    reload_attempted=0
+    trap cleanup EXIT
+    cp -p /etc/config/firewall "$backup/firewall"
+    for fragment in $fragments; do
+        if [ -e "$directory/$fragment" ]; then
+            cp -p "$directory/$fragment" "$backup/$fragment"
+        fi
+    done
+
+    changed=1
+    if [ "$1" = enable ]; then
+        write_rules
+        rendered=$(fw4 print)
+        for fragment in srcnat.nft dstnat.nft forward.nft; do
+            printf '%s\n' "$rendered" | grep -Fq "include \"$directory/$fragment\"" ||
+                fail "firewall4 did not render $fragment."
+        done
+    else
+        for section in $sections; do
+            if uci -q get "firewall.$section" >/dev/null; then
+                uci set "firewall.$section.enabled=0"
+            fi
+        done
+    fi
+
+    fw4 check >&2
+    uci commit firewall
+    reload_attempted=1
+    /etc/init.d/firewall reload >&2
+
+    if [ "$1" = enable ]; then
+        . /usr/share/libubox/jshn.sh
+        json_init
+        json_add_string zone "$zone"
+        json_add_string source "$source"
+        json_add_string ports "$ports"
+        json_dump > "$directory/settings.json"
+    fi
+}
+
+case "${1:-}" in
+    status) status ;;
+    enable)
+        [ "$#" = 4 ] || fail 'Usage: fullcone enable WAN_ZONE IPV4_SOURCE PORT_START-PORT_END'
+        zone=$2
+        source=$3
+        ports=$4
+        validate
+        apply enable
+        ;;
+    disable) apply disable ;;
+    *) fail 'Usage: fullcone {status|enable WAN_ZONE IPV4_SOURCE PORT_START-PORT_END|disable}' ;;
+esac
