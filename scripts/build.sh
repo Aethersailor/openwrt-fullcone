@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 plan=${1:?build plan required}
@@ -37,7 +38,8 @@ if [[ ! $sdk_commit =~ ^[a-f0-9]{40}$ && $version != SNAPSHOT &&
 fi
 [[ $sdk_commit =~ ^[a-f0-9]{40}$ && $sdk_commit == "${revision#*-}"* ]]
 [[ -z $expected_commit || $sdk_commit == "$expected_commit" ]]
-sdk_vermagic=$(sed -n '/^LINUX_VERMAGIC:=/p' include/kernel.mk | grep -Eo '[a-f0-9]{32}' | sort -u)
+sdk_vermagic=$(sed -n '/^[[:space:]]*LINUX_VERMAGIC:=/p' include/kernel.mk | grep -Eo '[a-f0-9]{32}' | sort -u)
+printf 'SDK base %s and OpenWrt ABI %s\n' "$sdk_commit" "$sdk_vermagic"
 [[ $sdk_vermagic == "$vermagic" ]]
 
 mapfile -t kernel_config < <(find build_dir -path "*/linux-$linux_version/.config" -type f)

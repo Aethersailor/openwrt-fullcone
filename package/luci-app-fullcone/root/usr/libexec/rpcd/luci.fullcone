@@ -16,7 +16,7 @@ case "${1:-}" in
         case "${2:-}" in
             enable)
                 json_load "$(cat)"
-                zone= source= ports=
+                zone='' source='' ports=''
                 json_get_vars zone source ports
                 output=$(/usr/libexec/fullcone enable "$zone" "$source" "$ports" 2>&1) || code=$?
                 ;;
