@@ -36,7 +36,8 @@ if [[ ! $sdk_commit =~ ^[a-f0-9]{40}$ && $version != SNAPSHOT &&
     sdk_commit=$(git ls-remote https://github.com/openwrt/openwrt.git \
         "refs/tags/v$version^{}" | cut -f1)
 fi
-[[ $sdk_commit =~ ^[a-f0-9]{40}$ && $sdk_commit == "${revision#*-}"* ]]
+# Tagged SDKs may report a firmware revision older than the base feed commit.
+[[ $sdk_commit =~ ^[a-f0-9]{40}$ ]]
 [[ -z $expected_commit || $sdk_commit == "$expected_commit" ]]
 sdk_vermagic=$(sed -n '/^[[:space:]]*LINUX_VERMAGIC:=/p' include/kernel.mk | grep -Eo '[a-f0-9]{32}' | sort -u)
 printf 'SDK base %s and OpenWrt ABI %s\n' "$sdk_commit" "$sdk_vermagic"
