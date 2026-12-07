@@ -3,6 +3,7 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+source "$repo/scripts/download.sh"
 version=${1:?OpenWrt version required}
 target=${2:?target required}
 work=${3:?working directory required}
@@ -14,8 +15,8 @@ slug=${target//\//-}
 if [[ $version == SNAPSHOT ]]; then
     channel=main
     path="/snapshots/targets/$target"
-    primary=https://mirror-03.infra.openwrt.org
-    mirror=https://downloads.openwrt.org
+    primary=https://downloads.openwrt.org
+    mirror=https://mirror-03.infra.openwrt.org
     prefix="openwrt-sdk-$slug"
 elif [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     channel=release
@@ -35,8 +36,7 @@ cd "$work"
 download_metadata() {
     local directory=$1 file
     for file in sha256sums sha256sums.asc profiles.json version.buildinfo feeds.buildinfo config.buildinfo; do
-        curl --fail --silent --show-error --location --connect-timeout 12 --max-time 180 \
-            --output "$file" "$directory/$file" || return
+        download_openwrt "$directory/$file" "$file" 150 || return
     done
     gpgv --keyring "$PWD/openwrt.gpg" sha256sums.asc sha256sums >&2 || return
     awk '$2 ~ /^\*?(profiles\.json|version\.buildinfo|feeds\.buildinfo|config\.buildinfo)$/ { print }' \

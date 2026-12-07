@@ -4,6 +4,7 @@ set -Eeuo pipefail
 trap 'printf "Failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+source "$repo/scripts/download.sh"
 plan=${1:?build plan required}
 out=$(realpath -m "${2:?output directory required}")
 mkdir -p "$out"
@@ -28,8 +29,8 @@ imm_input=$(bash "$repo/scripts/immortalwrt.sh" "$version" "$imm" "$imm_commit")
 [[ $(jq -er .sha256 <<< "$imm_input") == "$imm_digest" ]]
 
 download_sdk() {
-    curl --fail --silent --show-error --location --connect-timeout 15 --max-time 600 \
-        --output "$work/$sdk_file" "$1" || return
+    python3 "$repo/scripts/download-sdk.py" "$1" "$work/$sdk_file" ||
+        download_openwrt "$1" "$work/$sdk_file" 480 || return
     printf '%s  %s\n' "$(jq -er .sdk_sha256 "$plan")" "$work/$sdk_file" | sha256sum -c -
 }
 
