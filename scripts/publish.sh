@@ -12,7 +12,11 @@ trap 'rm -f -- "$key_dir/private.pem"; rmdir -- "$key_dir"' EXIT
 unset APK_SIGNING_KEY
 openssl pkey -in "$key_dir/private.pem" -pubout | cmp - "$repo/keys/openwrt-fullcone.pem"
 
+# download-artifact extracts a lone batch directly into the destination.
 plans=("$batches"/batch-*/manifest.json)
+if [[ -f "$batches/manifest.json" ]]; then
+    plans+=("$batches/manifest.json")
+fi
 if [[ ${#plans[@]} == 0 ]]; then
     echo 'No successful build artifacts to publish.' >&2
     exit 1
