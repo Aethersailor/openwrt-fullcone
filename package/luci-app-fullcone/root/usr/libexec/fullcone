@@ -3,97 +3,148 @@
 set -e
 
 directory=/etc/openwrt-fullcone
-sections='fullcone_srcnat fullcone_dstnat fullcone_forward'
-fragments='srcnat.nft dstnat.nft forward.nft settings.json'
+program=/usr/libexec/fullcone
+include=firewall.openwrt_fullcone
+legacy_sections='fullcone_srcnat fullcone_dstnat fullcone_forward'
 
 fail() {
     printf '%s\n' "$*" >&2
     exit 1
 }
 
-status() {
-    enabled=1
-    for section in $sections; do
-        [ "$(uci -q get "firewall.$section.enabled")" = 1 ] || enabled=0
-    done
+rules() {
+    ucode - "$1" <<'UCODE'
+'use strict';
 
-    . /usr/share/libubox/jshn.sh
-    zone=wan
-    source=
-    ports=
-    if [ -s "$directory/settings.json" ]; then
-        json_load "$(cat "$directory/settings.json")"
-        json_get_vars zone source ports
-    fi
-    active=0
-    if nft list chain inet fw4 "srcnat_$zone" 2>/dev/null | grep -Fq 'comment "OpenWrt FullCone SNAT"' &&
-       nft list chain inet fw4 dstnat 2>/dev/null | grep -Fq 'comment "OpenWrt FullCone DNAT"' &&
-       nft list chain inet fw4 "forward_$zone" 2>/dev/null | grep -Fq 'comment "OpenWrt FullCone forward"'; then
-        active=1
-    fi
-    json_init
-    json_add_boolean enabled "$enabled"
-    json_add_boolean active "$active"
-    if [ -d /sys/module/nft_fullcone ]; then
-        json_add_boolean loaded 1
-    else
-        json_add_boolean loaded 0
-    fi
-    json_add_string zone "$zone"
-    json_add_string source "$source"
-    json_add_string ports "$ports"
-    json_dump
+const fs = require('fs');
+const fw4 = require('fw4');
+const uci = require('uci').cursor();
+
+function ingress(rule) {
+    let terms = [];
+    if (length(rule.devices_pos))
+        push(terms, 'iifname ' + fw4.set(rule.devices_pos));
+    if (length(rule.devices_neg))
+        push(terms, 'iifname != ' + fw4.set(rule.devices_neg));
+    for (let dev in rule.devices_neg_wildcard)
+        push(terms, 'iifname != ' + fw4.quote(dev));
+    for (let field in ['subnets_pos', 'subnets_neg'])
+        if (length(rule[field]))
+            push(terms, sprintf('%s saddr %s%s', fw4.ipproto(rule.family), field == 'subnets_neg' ? '!= ' : '', fw4.set(rule[field])));
+    return join(' ', terms);
 }
 
-validate() {
-    case "$zone" in
-        ''|[0-9]*|*[!a-zA-Z0-9_]*) fail 'Invalid WAN zone name.' ;;
-    esac
-    case "$source" in
-        ''|*[!0-9./]*) fail 'Enter one IPv4 address or CIDR.' ;;
-    esac
-    printf '%s\n' "$ports" | grep -Eq '^[0-9]{1,5}-[0-9]{1,5}$' ||
-        fail 'Enter a UDP port range such as 40000-44999.'
-    low=${ports%-*}
-    high=${ports#*-}
-    [ "$low" -ge 1024 ] && [ "$low" -le "$high" ] && [ "$high" -le 65535 ] ||
-        fail 'Use an ascending port range within 1024–65535.'
-
-    for section in $(uci -q show firewall | sed -n 's/^\([^=]*\)=zone$/\1/p'); do
-        [ "$(uci -q get "$section.name")" = "$zone" ] || continue
-        [ "$(uci -q get "$section.masq")" = 1 ] || fail 'IPv4 masquerading is disabled in the selected zone.'
-        [ -z "$(uci -q get "$section.masq_src")$(uci -q get "$section.masq_dest")" ] ||
-            fail 'The selected zone has custom masquerading restrictions.'
-        return
-    done
-    fail 'The selected WAN zone does not exist.'
+function label(zone, family, direction) {
+    return sprintf('OpenWrt FullCone %s %s %s', fw4.nfproto(family, true), direction, zone.name);
 }
 
-add_include() {
-    uci batch <<EOF
-set firewall.$1=include
-set firewall.$1.type=nftables
-set firewall.$1.path=$directory/$2.nft
-set firewall.$1.position=$3
-set firewall.$1.chain=$4
-set firewall.$1.enabled=1
-EOF
+function command(chain, match, name, before) {
+    if (before)
+        return sprintf('insert rule inet fw4 %s position %d %s comment %s\n',
+            chain, before.handle, match, fw4.quote(name, true));
+    return sprintf('add rule inet fw4 %s %s comment %s\n', chain, match, fw4.quote(name, true));
 }
 
-write_rules() {
-    mkdir -p "$directory"
-    cat > "$directory/srcnat.nft" <<EOF
-iifname != \$${zone}_devices ip saddr $source meta l4proto udp counter fullcone to :$ports comment "OpenWrt FullCone SNAT"
-EOF
-    cat > "$directory/dstnat.nft" <<EOF
-iifname \$${zone}_devices meta nfproto ipv4 fib daddr type local udp dport $ports counter fullcone comment "OpenWrt FullCone DNAT"
-EOF
-    cat > "$directory/forward.nft" <<EOF
-ip daddr $source meta l4proto udp ct status dnat ct original proto-dst $ports counter accept comment "OpenWrt FullCone forward"
-EOF
-    add_include fullcone_srcnat srcnat chain-prepend "srcnat_$zone"
-    add_include fullcone_dstnat dstnat chain-append dstnat
-    add_include fullcone_forward forward chain-append "forward_$zone"
+function nat_rules(zone, family, chains) {
+    let snat = 'srcnat_' + zone.name;
+    let dstnat = 'dstnat_' + zone.name;
+    let af = 'meta nfproto ' + fw4.nfproto(family);
+    let anchor = sprintf('!fw4: Masquerade %s %s traffic', fw4.nfproto(family, true), zone.name);
+    let before = filter(chains[snat], r => r.comment == anchor)[0];
+    let statements = [command(snat, af + ' counter fullcone', label(zone, family, 'SNAT'), before)];
+
+    // The global hook is available even in zones without existing DNAT rules.
+    let incoming = af + ' meta l4proto udp counter fullcone';
+    if (exists(chains, dstnat)) {
+        push(statements, command(dstnat, incoming, label(zone, family, 'DNAT')));
+    } else {
+        for (let rule in zone.match_rules)
+            if (!rule.family || rule.family == family)
+                push(statements, command('dstnat', ingress(rule) + ' ' + incoming, label(zone, family, 'DNAT')));
+    }
+
+    if (!zone.dflags.dnat) {
+        // Keep existing traffic rules ahead of the allowance for FullCone mappings.
+        for (let direction in ['input', 'forward']) {
+            let suffix = direction == 'input' ? '_from_' : '_to_';
+            let chain = direction + '_' + zone.name;
+            let verdict = zone[direction] + suffix + zone.name;
+            let anchors = filter(chains[chain], r => length(filter(r.expr, e => e.jump?.target == verdict)));
+            if (!length(anchors))
+                die('FullCone could not find the default policy in ' + chain);
+            push(statements, command(chain, af + ' meta l4proto udp ct status dnat counter accept',
+                label(zone, family, direction), anchors[length(anchors) - 1]));
+        }
+    }
+    return statements;
+}
+
+function table_rules() {
+    let pipe = fs.popen('nft --json --handle list table inet fw4 2>/dev/null', 'r');
+    if (!pipe)
+        return null;
+    let data = pipe.read('all');
+    pipe.close();
+    return length(data) ? json(data).nftables : null;
+}
+
+function zone_list(state, family, enabled) {
+    let masq = family == 4 ? 'masq' : 'masq6';
+    return filter(state.zones || [], z =>
+        enabled && z[masq] && (!z.family || z.family == family)
+        && length(filter(z.match_rules, r => !r.family || r.family == family)));
+}
+
+let state = json(fs.readfile('/var/run/fw4.state') || '{}');
+let entries = table_rules();
+let chains = {};
+let comments = {};
+for (let entry in entries || []) {
+    if (entry.chain)
+        chains[entry.chain.name] = [];
+    if (entry.rule) {
+        push(chains[entry.rule.chain] ||= [], entry.rule);
+        if (entry.rule.comment)
+            comments[entry.rule.comment] = true;
+    }
+}
+
+let status = { loaded: fs.stat('/sys/module/nft_fullcone')?.type == 'directory' };
+let statements = [];
+for (let family in [4, 6]) {
+    let flag = 'ipv' + family;
+    let enabled = uci.get('fullcone', 'settings', flag) == '1';
+    let zones = zone_list(state, family, enabled);
+    let active = filter(zones, z => comments[label(z, family, 'SNAT')] && comments[label(z, family, 'DNAT')]);
+    status[flag] = { enabled, zones: map(zones, z => z.name), active_zones: map(active, z => z.name) };
+    if (ARGV[0] == 'render')
+        for (let zone in zones) {
+            if (!exists(chains, 'srcnat_' + zone.name) || !exists(chains, 'dstnat'))
+                die('FullCone could not find the stock NAT chains for ' + zone.name);
+            push(statements, ...nat_rules(zone, family, chains));
+        }
+    if (ARGV[0] == 'verify' && length(active) != length(zones))
+        die('FullCone ' + flag + ' rules did not load');
+}
+
+if (ARGV[0] == 'render') {
+    print(join('', statements));
+} else if (ARGV[0] == 'status') {
+    status.legacy = uci.get('firewall', 'fullcone_srcnat', 'enabled') == '1';
+    status.enabled = status.ipv4.enabled || status.ipv6.enabled || status.legacy;
+    status.active = !!(length(status.ipv4.active_zones) || length(status.ipv6.active_zones)
+        || comments['OpenWrt FullCone SNAT']);
+    printf('%J\n', status);
+}
+UCODE
+}
+
+reload_rules() {
+    # fw4 runs script includes after installing the stock ruleset.
+    [ "$(uci -q get fullcone.settings.ipv4)" = 1 ] ||
+        [ "$(uci -q get fullcone.settings.ipv6)" = 1 ] || return 0
+    nft_rules=$(rules render)
+    [ -z "$nft_rules" ] || printf '%s' "$nft_rules" | nft -f -
 }
 
 cleanup() {
@@ -101,80 +152,101 @@ cleanup() {
     trap - EXIT
     if [ "$result" -ne 0 ] && [ "$changed" = 1 ]; then
         uci -q revert firewall || :
+        uci -q revert fullcone || :
         cp -p "$backup/firewall" /etc/config/firewall || :
-        for fragment in $fragments; do
-            if [ -e "$backup/$fragment" ]; then
-                cp -p "$backup/$fragment" "$directory/$fragment" || :
+        if [ -e "$backup/fullcone" ]; then
+            cp -p "$backup/fullcone" /etc/config/fullcone || :
+        else
+            rm -f /etc/config/fullcone
+        fi
+        if [ "$standalone" = 1 ]; then
+            if [ -e "$backup/program" ]; then
+                cp -p "$backup/program" "$directory/fullcone" || :
             else
-                rm -f -- "$directory/$fragment" || :
+                rm -f "$directory/fullcone"
             fi
-        done
+        fi
         if [ "$reload_attempted" = 1 ]; then
             /etc/init.d/firewall reload >&2 || printf '%s\n' 'Restoring firewall rules failed.' >&2
         fi
     fi
-    for name in firewall $fragments; do
-        rm -f -- "$backup/$name"
-    done
-    rmdir -- "$backup"
+    rm -f "$backup/firewall" "$backup/fullcone" "$backup/program"
+    rmdir "$backup"
     exit "$result"
 }
 
 apply() {
-    [ -z "$(uci changes firewall)" ] || fail 'Apply or discard pending firewall changes first.'
+    [ -z "$(uci -q changes firewall)$(uci -q changes fullcone)" ] ||
+        fail 'Apply or discard pending firewall or FullCone changes first.'
+    if [ "$1$2" != 00 ]; then
+        [ -d /sys/module/nft_fullcone ] || fail 'The FullCone kernel module is not loaded.'
+    fi
+
     umask 077
     backup=$(mktemp -d /tmp/openwrt-fullcone.XXXXXX)
     changed=0
     reload_attempted=0
+    standalone=0
     trap cleanup EXIT
     cp -p /etc/config/firewall "$backup/firewall"
-    for fragment in $fragments; do
-        if [ -e "$directory/$fragment" ]; then
-            cp -p "$directory/$fragment" "$backup/$fragment"
+    if [ -e /etc/config/fullcone ]; then
+        cp -p /etc/config/fullcone "$backup/fullcone"
+    fi
+
+    changed=1
+    [ -e /etc/config/fullcone ] || touch /etc/config/fullcone
+    uci set fullcone.settings=fullcone
+    uci set "fullcone.settings.ipv4=$1"
+    uci set "fullcone.settings.ipv6=$2"
+    for section in $legacy_sections; do
+        if [ "$(uci -q get "firewall.$section")" = include ]; then
+            uci delete "firewall.$section"
         fi
     done
 
-    changed=1
-    if [ "$1" = enable ]; then
-        write_rules
-        rendered=$(fw4 print)
-        for fragment in srcnat.nft dstnat.nft forward.nft; do
-            printf '%s\n' "$rendered" | grep -Fq "include \"$directory/$fragment\"" ||
-                fail "firewall4 did not render $fragment."
-        done
+    if [ "$1$2" = 00 ]; then
+        uci -q delete "$include" || :
     else
-        for section in $sections; do
-            if uci -q get "firewall.$section" >/dev/null; then
-                uci set "firewall.$section.enabled=0"
+        if [ ! "$0" -ef "$program" ]; then
+            mkdir -p "$directory"
+            program="$directory/fullcone"
+            if [ -e "$program" ]; then
+                cp -p "$program" "$backup/program"
             fi
-        done
+            standalone=1
+            if [ ! "$0" -ef "$program" ]; then
+                cp "$0" "$program"
+                chmod 0755 "$program"
+            fi
+        fi
+        uci set "$include=include"
+        uci set "$include.type=script"
+        uci set "$include.path=$program"
+        uci set "$include.fw4_compatible=1"
     fi
 
     fw4 check >&2
+    uci commit fullcone
     uci commit firewall
     reload_attempted=1
     /etc/init.d/firewall reload >&2
-
-    if [ "$1" = enable ]; then
-        . /usr/share/libubox/jshn.sh
-        json_init
-        json_add_string zone "$zone"
-        json_add_string source "$source"
-        json_add_string ports "$ports"
-        json_dump > "$directory/settings.json"
-    fi
+    rules verify
 }
 
+if [ "${ACTION:-}" = includes ]; then
+    reload_rules
+    exit $?
+fi
+
 case "${1:-}" in
-    status) status ;;
-    enable)
-        [ "$#" = 4 ] || fail 'Usage: fullcone enable WAN_ZONE IPV4_SOURCE PORT_START-PORT_END'
-        zone=$2
-        source=$3
-        ports=$4
-        validate
-        apply enable
+    status) rules status ;;
+    apply)
+        [ "$#" = 3 ] || fail 'Usage: fullcone apply IPV4 IPV6 (0 or 1)'
+        case "$2:$3" in
+            0:0|0:1|1:0|1:1) apply "$2" "$3" ;;
+            *) fail 'IPv4 and IPv6 switches must be 0 or 1.' ;;
+        esac
         ;;
-    disable) apply disable ;;
-    *) fail 'Usage: fullcone {status|enable WAN_ZONE IPV4_SOURCE PORT_START-PORT_END|disable}' ;;
+    disable) apply 0 0 ;;
+    *) fail 'Usage: fullcone {status|apply IPV4 IPV6|disable}' ;;
 esac

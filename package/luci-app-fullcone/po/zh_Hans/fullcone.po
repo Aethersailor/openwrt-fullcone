@@ -9,14 +9,17 @@ msgstr ""
 msgid "FullCone NAT"
 msgstr "全锥形 NAT（FullCone）"
 
-msgid "Could not apply the FullCone settings."
-msgstr "无法应用 FullCone 设置。"
+msgid "IPv4 FullCone NAT"
+msgstr "IPv4 全锥形 NAT"
 
-msgid "Could not reach the FullCone configuration service."
-msgstr "无法连接 FullCone 配置服务。"
+msgid "IPv6 FullCone NAT"
+msgstr "IPv6 全锥形 NAT"
 
-msgid "Active"
-msgstr "已生效"
+msgid "Apply FullCone NAT to UDP in firewall zones with masquerading enabled for the selected address family."
+msgstr "为启用了相应地址族伪装的防火墙区域应用 UDP 全锥形 NAT。"
+
+msgid "Active zones: %s"
+msgstr "已生效的区域：%s"
 
 msgid "Configured, but inactive"
 msgstr "已配置，尚未生效"
@@ -24,32 +27,14 @@ msgstr "已配置，尚未生效"
 msgid "Disabled"
 msgstr "已停用"
 
-msgid "Apply and enable"
-msgstr "应用并启用"
-
-msgid "Disable"
-msgstr "停用"
-
-msgid "Apply FullCone NAT to IPv4 UDP from a selected LAN address or subnet."
-msgstr "为指定 LAN 地址或网段的 IPv4 UDP 流量启用 FullCone NAT。"
-
-msgid "Rule status"
-msgstr "规则状态"
-
-msgid "Kernel module loaded"
-msgstr "内核模块已加载"
+msgid "Saving switches the previous address and port range rules to zone-based settings."
+msgstr "保存后，原来按地址和端口范围生效的规则将切换为按防火墙区域生效。"
 
 msgid "Kernel module is not loaded"
 msgstr "内核模块尚未加载"
 
-msgid "WAN firewall zone"
-msgstr "WAN 防火墙区域"
+msgid "Could not apply the FullCone settings."
+msgstr "无法应用 FullCone 设置。"
 
-msgid "LAN IPv4 address or CIDR"
-msgstr "LAN IPv4 地址或 CIDR 网段"
-
-msgid "External UDP port range"
-msgstr "外部 UDP 端口范围"
-
-msgid "Choose a range outside existing UDP port forwards, UPnP allocations and WAN services."
-msgstr "请选择与现有 UDP 端口转发、UPnP 分配范围和 WAN 服务端口不重叠的范围。"
+msgid "Could not reach the FullCone configuration service."
+msgstr "无法连接 FullCone 配置服务。"

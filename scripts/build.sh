@@ -19,10 +19,21 @@ vermagic=$(jq -er .openwrt_vermagic "$plan")
 kernel=$(jq -er .kernel "$plan")
 arch=$(jq -er .arch "$plan")
 sdk_file=$(jq -er .sdk "$plan")
+imm_commit=$(jq -er .immortalwrt.commit "$plan")
+imm_digest=$(jq -er .immortalwrt.sha256 "$plan")
+release_bump=$((100 + ${GITHUB_RUN_NUMBER:-0}))
 
-curl --fail --silent --show-error --location --retry 3 --max-time 600 \
-    --output "$work/$sdk_file" "$(jq -er .sdk_url "$plan")"
-printf '%s  %s\n' "$(jq -er .sdk_sha256 "$plan")" "$work/$sdk_file" | sha256sum -c -
+imm="$work/immortalwrt"
+imm_input=$(bash "$repo/scripts/immortalwrt.sh" "$version" "$imm" "$imm_commit")
+[[ $(jq -er .sha256 <<< "$imm_input") == "$imm_digest" ]]
+
+download_sdk() {
+    curl --fail --silent --show-error --location --connect-timeout 15 --max-time 600 \
+        --output "$work/$sdk_file" "$1" || return
+    printf '%s  %s\n' "$(jq -er .sdk_sha256 "$plan")" "$work/$sdk_file" | sha256sum -c -
+}
+
+download_sdk "$(jq -er .sdk_url "$plan")" || download_sdk "$(jq -er .sdk_alternative "$plan")"
 tar --zstd -xf "$work/$sdk_file" -C "$work"
 rm -- "$work/$sdk_file"
 cd "$work/${sdk_file%.tar.zst}"
@@ -45,16 +56,24 @@ printf 'SDK base %s and OpenWrt ABI %s\n' "$sdk_commit" "$sdk_vermagic"
 mapfile -t kernel_config < <(find build_dir -path "*/linux-$linux_version/.config" -type f)
 [[ ${#kernel_config[@]} == 1 ]]
 grep -Fx 'CONFIG_NF_CONNTRACK_EVENTS=y' "${kernel_config[0]}"
-if grep -Fqx 'CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y' "${kernel_config[0]}"; then
-    echo 'The SDK kernel contains the downstream conntrack notifier patch.' >&2
-    exit 1
-fi
+
+mkdir "$work/fullcone"
+cp -a "$repo/package/fullconenat-nft" "$work/fullcone/"
+ln -s "$repo/package/luci-app-fullcone" "$work/fullcone/luci-app-fullcone"
+module="$work/fullcone/fullconenat-nft"
+imm_module="$imm/package/network/utils/fullconenat-nft"
+cp -- "$imm_module/patches/"*.patch "$module/patches/"
+# Keep the official-kernel notifier fix after the ImmortalWrt module patches.
+mv -- "$module/patches/020-preserve-conntrack-notifier.patch" "$module/patches/999-preserve-conntrack-notifier.patch"
+sed -i -E '/^PKG_(SOURCE_URL|SOURCE_DATE|SOURCE_VERSION|MIRROR_HASH):=/d' "$module/Makefile"
+sed -i -e "/^PKG_SOURCE_PROTO:=git/r $imm/module-source" \
+    -e "s/^PKG_RELEASE:=4$/PKG_RELEASE:=$((4 + release_bump))/" "$module/Makefile"
 
 cat > feeds.conf <<EOF
 src-git --root=package base https://github.com/openwrt/openwrt.git^$sdk_commit
 src-git packages https://github.com/openwrt/packages.git^$packages_commit
 src-git luci https://github.com/openwrt/luci.git^$luci_commit
-src-link fullcone $repo/package
+src-link fullcone $work/fullcone
 EOF
 
 ./scripts/feeds update -a
@@ -62,18 +81,14 @@ EOF
 [[ $(git -C feeds/luci rev-parse HEAD) == "$luci_commit" ]]
 [[ $(git -C feeds/packages rev-parse HEAD) == "$packages_commit" ]]
 
-patch_set=main
-if grep -Fqx 'PKG_VERSION:=1.1.6' feeds/base/network/utils/nftables/Makefile; then
-    patch_set=25.12
-fi
 for recipe in libs/libnftnl network/utils/nftables; do
     name=${recipe##*/}
     directory="feeds/base/$recipe"
     mkdir -p "$directory/patches"
-    cp -- "$repo/patches/$patch_set/$name/"*.patch "$directory/patches/"
+    cp -- "$imm/package/$recipe/patches/"*.patch "$directory/patches/"
     release=$(sed -n 's/^PKG_RELEASE:=\([0-9]\+\)$/\1/p' "$directory/Makefile")
     [[ $release =~ ^[0-9]+$ ]]
-    sed -i "s/^PKG_RELEASE:=$release$/PKG_RELEASE:=$((release + 100))/" "$directory/Makefile"
+    sed -i "s/^PKG_RELEASE:=$release$/PKG_RELEASE:=$((release + release_bump))/" "$directory/Makefile"
 done
 
 libnftnl=feeds/base/libs/libnftnl/Makefile

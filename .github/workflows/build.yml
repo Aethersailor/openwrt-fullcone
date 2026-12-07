@@ -71,9 +71,14 @@ jobs:
 
           resolved=0
           for version in "${versions[@]}"; do
+            imm_dir="$plan_dir/immortalwrt-$version"
+            if ! bash scripts/immortalwrt.sh "$version" "$imm_dir" > "$imm_dir.json.tmp"; then
+              echo "::warning::Could not resolve ImmortalWrt FullCone sources for $version"
+              continue
+            fi
             for target in "${targets[@]}"; do
               id="$version-${target//\//-}"
-              if ! scripts/discover.sh "$version" "$target" "$plan_dir/$id" > "$plan_dir/$id.json"; then
+              if ! scripts/discover.sh "$version" "$target" "$plan_dir/$id" "$imm_dir.json.tmp" > "$plan_dir/$id.json"; then
                 rm -- "$plan_dir/$id.json"
                 echo "::warning::Official SDK metadata unavailable for $version $target"
                 continue

@@ -4,7 +4,7 @@ set -e
 
 case "${1:-}" in
     list)
-        printf '%s\n' '{"status":{},"enable":{"zone":"","source":"","ports":""},"disable":{}}'
+        printf '%s\n' '{"status":{},"apply":{"ipv4":0,"ipv6":0},"disable":{}}'
         ;;
     call)
         if [ "${2:-}" = status ]; then
@@ -14,11 +14,11 @@ case "${1:-}" in
         . /usr/share/libubox/jshn.sh
         code=0
         case "${2:-}" in
-            enable)
+            apply)
                 json_load "$(cat)"
-                zone='' source='' ports=''
-                json_get_vars zone source ports
-                output=$(/usr/libexec/fullcone enable "$zone" "$source" "$ports" 2>&1) || code=$?
+                ipv4='' ipv6=''
+                json_get_vars ipv4 ipv6
+                output=$(/usr/libexec/fullcone apply "$ipv4" "$ipv6" 2>&1) || code=$?
                 ;;
             disable)
                 output=$(/usr/libexec/fullcone disable 2>&1) || code=$?

@@ -8,40 +8,23 @@ var status = rpc.declare({
 	method: 'status'
 });
 
-var enable = rpc.declare({
+var apply = rpc.declare({
 	object: 'luci.fullcone',
-	method: 'enable',
-	params: [ 'zone', 'source', 'ports' ]
+	method: 'apply',
+	params: [ 'ipv4', 'ipv6' ]
 });
 
-var disable = rpc.declare({
-	object: 'luci.fullcone',
-	method: 'disable'
-});
+function familyField(title, input, state) {
+	var detail = state.active_zones.length
+		? _('Active zones: %s').format(state.active_zones.join(', '))
+		: state.enabled
+			? _('Configured, but inactive')
+			: _('Disabled');
 
-function field(title, input) {
 	return E('div', { 'class': 'cbi-value' }, [
 		E('label', { 'class': 'cbi-value-title', 'for': input.id }, title),
-		E('div', { 'class': 'cbi-value-field' }, input)
+		E('div', { 'class': 'cbi-value-field' }, [ input, E('p', { 'class': 'cbi-value-description' }, detail) ])
 	]);
-}
-
-async function apply(request) {
-	try {
-		var result = await request;
-		if (result.code !== 0) {
-			ui.addNotification(_('FullCone NAT'), [
-				E('p', {}, _('Could not apply the FullCone settings.')),
-				E('pre', { 'style': 'white-space: pre-wrap' }, [ result.output || '' ])
-			], 'danger');
-			return;
-		}
-		location.reload();
-	} catch (error) {
-		ui.addNotification(_('FullCone NAT'),
-			E('p', {}, [ _('Could not reach the FullCone configuration service.'), ' ', error.message ]),
-			'danger');
-	}
 }
 
 return view.extend({
@@ -54,60 +37,49 @@ return view.extend({
 	},
 
 	render: function(state) {
-		var stateText = state.active ? _('Active') :
-			state.enabled ? _('Configured, but inactive') : _('Disabled');
-		var zone = E('input', {
-			'id': 'fullcone-zone',
-			'type': 'text',
-			'class': 'cbi-input-text',
-			'value': state.zone || 'wan'
-		});
-		var source = E('input', {
-			'id': 'fullcone-source',
-			'type': 'text',
-			'class': 'cbi-input-text',
-			'value': state.source || '',
-			'placeholder': '192.168.1.50/32'
-		});
-		var ports = E('input', {
-			'id': 'fullcone-ports',
-			'type': 'text',
-			'class': 'cbi-input-text',
-			'value': state.ports || '',
-			'placeholder': '40000-44999'
-		});
-		var start = E('button', {
-			'type': 'button',
+		var ipv4 = E('input', { 'id': 'fullcone-ipv4', 'type': 'checkbox' });
+		var ipv6 = E('input', { 'id': 'fullcone-ipv6', 'type': 'checkbox' });
+		ipv4.checked = state.ipv4.enabled;
+		ipv6.checked = state.ipv6.enabled;
+
+		var save = E('button', {
 			'class': 'btn cbi-button cbi-button-apply',
-			'click': ui.createHandlerFn(this, function() {
-				return apply(enable(zone.value.trim(), source.value.trim(), ports.value.trim()));
+			'click': ui.createHandlerFn(this, async function() {
+				try {
+					var result = await apply(+ipv4.checked, +ipv6.checked);
+					if (result.code === 0) {
+						location.reload();
+						return;
+					}
+
+					ui.addNotification(_('FullCone NAT'), [
+						E('p', {}, _('Could not apply the FullCone settings.')),
+						E('pre', { 'style': 'white-space: pre-wrap' }, [ result.output || '' ])
+					], 'danger');
+				} catch (error) {
+					ui.addNotification(_('FullCone NAT'),
+						E('p', {}, [ _('Could not reach the FullCone configuration service.'), ' ', error.message ]),
+						'danger');
+				}
 			})
-		}, _('Apply and enable'));
-		var stop = E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button cbi-button-reset',
-			'disabled': state.active || state.enabled ? null : '',
-			'click': ui.createHandlerFn(this, function() {
-				return apply(disable());
-			})
-		}, _('Disable'));
+		}, _('Save & Apply'));
+
+		var fields = [
+			familyField(_('IPv4 FullCone NAT'), ipv4, state.ipv4),
+			familyField(_('IPv6 FullCone NAT'), ipv6, state.ipv6)
+		];
+
+		if (state.legacy)
+			fields.unshift(E('p', {}, _('Saving switches the previous address and port range rules to zone-based settings.')));
+		if (!state.loaded)
+			fields.unshift(E('p', {}, _('Kernel module is not loaded')));
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('FullCone NAT')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('Apply FullCone NAT to IPv4 UDP from a selected LAN address or subnet.')),
-			E('div', { 'class': 'cbi-section' }, [
-				E('p', {}, [
-					E('strong', {}, _('Rule status')), '　', stateText
-				]),
-				E('p', {}, state.loaded ? _('Kernel module loaded') : _('Kernel module is not loaded')),
-				field(_('WAN firewall zone'), zone),
-				field(_('LAN IPv4 address or CIDR'), source),
-				field(_('External UDP port range'), ports),
-				E('p', { 'class': 'cbi-section-descr' },
-					_('Choose a range outside existing UDP port forwards, UPnP allocations and WAN services.'))
-			]),
-			E('div', { 'class': 'cbi-page-actions' }, [ start, ' ', stop ])
+				_('Apply FullCone NAT to UDP in firewall zones with masquerading enabled for the selected address family.')),
+			E('div', { 'class': 'cbi-section' }, fields),
+			E('div', { 'class': 'cbi-page-actions' }, [ save ])
 		]);
 	}
 });
