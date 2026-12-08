@@ -35,7 +35,10 @@ cd "$work"
 
 download_metadata() {
     local directory=$1 file
-    for file in sha256sums sha256sums.asc profiles.json version.buildinfo feeds.buildinfo config.buildinfo; do
+    # Some targets publish checksum manifests large enough to need ranged downloads.
+    python3 "$repo/scripts/download-sdk.py" "$directory/sha256sums" sha256sums 1048576 >&2 ||
+        download_openwrt "$directory/sha256sums" sha256sums 150 || return
+    for file in sha256sums.asc profiles.json version.buildinfo feeds.buildinfo config.buildinfo; do
         download_openwrt "$directory/$file" "$file" 150 || return
     done
     gpgv --keyring "$PWD/openwrt.gpg" sha256sums.asc sha256sums >&2 || return

@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def download(url, destination):
+def download(url, destination, chunk_size):
     curl = [
         "curl", "--http1.1", "--fail", "--silent", "--show-error", "--location",
         "--connect-timeout", "15",
@@ -18,21 +18,21 @@ def download(url, destination):
     headers = subprocess.check_output(curl + ["--head", "--max-time", "35", url], text=True)
     sizes = re.findall(r"^content-length:\s*(\d+)\s*$", headers, re.I | re.M)
     if not sizes or int(sizes[-1]) <= 0:
-        raise ValueError("SDK download size unavailable")
+        raise ValueError("Download size unavailable")
     size = int(sizes[-1])
-    chunk_size = 4 * 1024 * 1024
-    print(f"Downloading {size} SDK bytes in ranges", flush=True)
+    print(f"Downloading {size} bytes in ranges", flush=True)
 
     with TemporaryDirectory(prefix="sdk-parts-", dir=destination.parent) as parts:
         def fetch(start):
             end = min(start + chunk_size, size) - 1
             part = Path(parts) / str(start)
             status = subprocess.check_output(curl + [
-                "--retry", "1", "--max-time", "240", "--range", f"{start}-{end}",
-                "--output", str(part), "--write-out", "%{http_code}", url,
+                "--retry", "2", "--retry-all-errors", "--retry-max-time", "240",
+                "--max-time", "240", "--range", f"{start}-{end}",
+                "--output", str(part), "--write-out", "%{http_code}\n", url,
             ], text=True)
-            if status != "206" or part.stat().st_size != end - start + 1:
-                raise ValueError(f"Invalid SDK response for range {start}-{end}")
+            if status.strip().rsplit("\n", 1)[-1] != "206" or part.stat().st_size != end - start + 1:
+                raise ValueError(f"Invalid download response for range {start}-{end}")
             return part
 
         with ThreadPoolExecutor(max_workers=8) as pool, destination.open("wb") as out:
@@ -44,6 +44,7 @@ def download(url, destination):
 
 if __name__ == "__main__":
     try:
-        download(sys.argv[1], Path(sys.argv[2]))
+        chunk_size = int(sys.argv[3]) if len(sys.argv) > 3 else 4 * 1024 * 1024
+        download(sys.argv[1], Path(sys.argv[2]), chunk_size)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
