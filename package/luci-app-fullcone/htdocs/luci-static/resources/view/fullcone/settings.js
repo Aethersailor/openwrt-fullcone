@@ -14,16 +14,38 @@ var apply = rpc.declare({
 	params: [ 'ipv4', 'ipv6' ]
 });
 
+var issues = {
+	firewall_unavailable: _('The live firewall rules could not be read.'),
+	module_unavailable: _('Kernel module is not loaded'),
+	zone_layout: _('The firewall zone does not have the expected NAT and traffic policy chains.'),
+	masquerade_position: _('No safe position before the masquerade rule was found.'),
+	missing_rules: _('FullCone rules did not load. Check the system log.'),
+	unexpected_rules: _('FullCone rules are incomplete or out of order. Check the system log.')
+};
+
 function familyField(title, input, state) {
-	var detail = state.active_zones.length
-		? _('Active zones: %s').format(state.active_zones.join(', '))
-		: state.enabled
-			? _('Configured, but inactive')
-			: _('Disabled');
+	var details = [];
+	if (state.active_zones.length)
+		details.push(_('Zones with FullCone rules loaded (%s)').format(state.active_zones.join(', ')));
+	if (state.error)
+		details.push(issues[state.error] || _('Configured, but inactive'));
+	for (var zone in (state.issues || {}))
+		details.push(_('%s (%s)').format(zone, issues[state.issues[zone]] || _('Configured, but inactive')));
+
+	if (!details.length) {
+		if (!state.enabled)
+			details.push(_('Disabled'));
+		else if (!state.zones.length)
+			details.push(_('No firewall zone has masquerading enabled for this address family.'));
+		else
+			details.push(_('Configured, but inactive'));
+	}
 
 	return E('div', { 'class': 'cbi-value' }, [
 		E('label', { 'class': 'cbi-value-title', 'for': input.id }, title),
-		E('div', { 'class': 'cbi-value-field' }, [ input, E('p', { 'class': 'cbi-value-description' }, detail) ])
+		E('div', { 'class': 'cbi-value-field' }, [ input ].concat(details.map(function(detail) {
+			return E('p', { 'class': 'cbi-value-description' }, detail);
+		})))
 	]);
 }
 
@@ -71,7 +93,7 @@ return view.extend({
 
 		if (state.legacy)
 			fields.unshift(E('p', {}, _('Saving switches the previous address and port range rules to zone-based settings.')));
-		if (!state.loaded)
+		if (!state.loaded && !state.enabled)
 			fields.unshift(E('p', {}, _('Kernel module is not loaded')));
 
 		return E('div', { 'class': 'cbi-map' }, [

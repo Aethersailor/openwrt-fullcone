@@ -18,8 +18,8 @@ msgstr "IPv6 全锥形 NAT"
 msgid "Apply FullCone NAT to UDP in firewall zones with masquerading enabled for the selected address family."
 msgstr "为启用了相应地址族伪装的防火墙区域应用 UDP 全锥形 NAT。"
 
-msgid "Active zones: %s"
-msgstr "已生效的区域：%s"
+msgid "Zones with FullCone rules loaded (%s)"
+msgstr "已加载规则的区域（%s）"
 
 msgid "Configured, but inactive"
 msgstr "已配置，尚未生效"
@@ -38,3 +38,24 @@ msgstr "无法应用 FullCone 设置。"
 
 msgid "Could not reach the FullCone configuration service."
 msgstr "无法连接 FullCone 配置服务。"
+
+msgid "The live firewall rules could not be read."
+msgstr "无法读取当前防火墙规则。"
+
+msgid "The firewall zone does not have the expected NAT and traffic policy chains."
+msgstr "无法确认该防火墙区域的 NAT 链或流量策略链。"
+
+msgid "No safe position before the masquerade rule was found."
+msgstr "无法在现有地址伪装规则之前找到合适的插入位置。"
+
+msgid "FullCone rules did not load. Check the system log."
+msgstr "全锥形 NAT 规则未加载。详情见系统日志。"
+
+msgid "FullCone rules are incomplete or out of order. Check the system log."
+msgstr "全锥形 NAT 规则不完整或顺序异常。详情见系统日志。"
+
+msgid "%s (%s)"
+msgstr "%s（%s）"
+
+msgid "No firewall zone has masquerading enabled for this address family."
+msgstr "没有防火墙区域启用此地址族的地址伪装。"
