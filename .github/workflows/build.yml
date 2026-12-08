@@ -157,6 +157,7 @@ jobs:
 
   notify-feed:
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     uses: Aethersailor/openwrt-package-feed/.github/workflows/notify-feed.yml@b89d3cff99cb9392f9306f9315441b25fadf0981
     with:
       app_client_id: ${{ vars.FEED_DISPATCH_APP_CLIENT_ID }}

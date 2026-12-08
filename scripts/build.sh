@@ -28,13 +28,26 @@ imm="$work/immortalwrt"
 imm_input=$(bash "$repo/scripts/immortalwrt.sh" "$version" "$imm" "$imm_commit")
 [[ $(jq -er .sha256 <<< "$imm_input") == "$imm_digest" ]]
 
-download_sdk() {
-    python3 "$repo/scripts/download-sdk.py" "$1" "$work/$sdk_file" ||
-        download_openwrt "$1" "$work/$sdk_file" 480 || return
+verify_sdk() {
     printf '%s  %s\n' "$(jq -er .sdk_sha256 "$plan")" "$work/$sdk_file" | sha256sum -c -
 }
 
-download_sdk "$(jq -er .sdk_url "$plan")" || download_sdk "$(jq -er .sdk_alternative "$plan")"
+download_sdk() {
+    local url
+    for url in "$@"; do
+        if python3 "$repo/scripts/download-sdk.py" "$url" "$work/$sdk_file" && verify_sdk; then
+            return
+        fi
+    done
+    for url in "$@"; do
+        if download_openwrt "$url" "$work/$sdk_file" 480 && verify_sdk; then
+            return
+        fi
+    done
+    return 1
+}
+
+download_sdk "$(jq -er .sdk_url "$plan")" "$(jq -er .sdk_alternative "$plan")"
 tar --zstd -xf "$work/$sdk_file" -C "$work"
 rm -- "$work/$sdk_file"
 cd "$work/${sdk_file%.tar.zst}"
