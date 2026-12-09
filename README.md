@@ -1,5 +1,7 @@
 # OpenWrt FullCone NAT
 
+> 本仓库保留历史源码和 Release。OpenWrt 主线 SNAPSHOT 的 FullCone APK 由 [OpenWrt 软件源](https://github.com/Aethersailor/openwrt-package-feed#fullcone) 构建和发布。
+
 为官方 OpenWrt 提供 IPv4 和 IPv6 的 UDP FullCone NAT。每批 APK 使用对应的官方 SDK 构建，防火墙规则由原版 firewall4 加载。两个开关默认停用。
 
 | 渠道 | 目标 |
