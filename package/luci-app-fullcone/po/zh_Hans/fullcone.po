@@ -27,8 +27,14 @@ msgstr "已配置，尚未生效"
 msgid "Disabled"
 msgstr "已停用"
 
-msgid "Saving switches the previous address and port range rules to zone-based settings."
-msgstr "保存后，原来按地址和端口范围生效的规则将切换为按防火墙区域生效。"
+msgid "Previous IPv4 address and port range rules are loaded."
+msgstr "旧版 IPv4 地址和端口范围规则已加载。"
+
+msgid "Previous IPv4 address and port range rules are missing or incomplete."
+msgstr "旧版 IPv4 地址和端口范围规则未加载或不完整。"
+
+msgid "Saving removes the previous IPv4 range rules. Select IPv4 to apply zone rules, or leave it off to disable IPv4 FullCone."
+msgstr "保存后会撤下旧版 IPv4 范围规则。勾选 IPv4 将按区域应用规则，保持未勾选将停用 IPv4 全锥形 NAT。"
 
 msgid "Kernel module is not loaded"
 msgstr "内核模块尚未加载"

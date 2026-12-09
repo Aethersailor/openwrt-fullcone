@@ -272,7 +272,12 @@ let entries = table_rules();
 let selectors = mode == 'render' ? masquerade_selectors() : {};
 let available = type(state?.zones) == 'array' && type(entries) == 'array';
 let chains = {};
-let legacy_loaded = false;
+const legacy_statements = {
+    'OpenWrt FullCone SNAT': 'fullcone',
+    'OpenWrt FullCone DNAT': 'fullcone',
+    'OpenWrt FullCone forward': 'accept'
+};
+let legacy_rules = {};
 for (let entry in entries || []) {
     if (entry.chain)
         chains[entry.chain.name] = { ...entry.chain, rules: [] };
@@ -280,8 +285,9 @@ for (let entry in entries || []) {
         let chain = chains[entry.rule.chain];
         entry.rule.position = length(chain.rules);
         push(chain.rules, entry.rule);
-        if (entry.rule.comment == 'OpenWrt FullCone SNAT' && has_statement(entry.rule, 'fullcone'))
-            legacy_loaded = true;
+        let statement = legacy_statements[entry.rule.comment];
+        if (statement && has_statement(entry.rule, statement))
+            legacy_rules[entry.rule.comment] = true;
     }
 }
 
@@ -333,12 +339,13 @@ if (mode == 'status') {
     status.applying = applying;
     let last = decode(fs.readfile(runtime + '/result'));
     status.last_apply = last ? { id: last.id, code: last.code } : null;
-    status.legacy = legacy_loaded || uci.get('firewall', 'fullcone_srcnat', 'enabled') == '1';
+    status.legacy = !!length(legacy_rules) || uci.get('firewall', 'fullcone_srcnat', 'enabled') == '1';
+    status.legacy_active = length(legacy_rules) == length(legacy_statements);
     status.enabled = status.ipv4.enabled || status.ipv6.enabled || status.legacy;
-    status.active = !!(length(status.ipv4.active_zones) || length(status.ipv6.active_zones) || legacy_loaded);
+    status.active = !!(length(status.ipv4.active_zones) || length(status.ipv6.active_zones) || status.legacy_active);
     printf('%J\n', status);
 } else {
-    if (mode == 'verify' && legacy_loaded)
+    if (mode == 'verify' && length(legacy_rules))
         push(errors, 'Legacy FullCone rules are still present.');
     if (length(errors)) {
         warn(join('\n', errors) + '\n');

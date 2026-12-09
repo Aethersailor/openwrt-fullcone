@@ -37,8 +37,8 @@ function readState() {
 	return status().catch(function(error) { return { readError: error.message }; });
 }
 
-function familyField(title, input, state) {
-	var details = [];
+function familyField(title, input, state, legacyStatus) {
+	var details = legacyStatus ? [ legacyStatus ] : [];
 	if (state.active_zones.length)
 		details.push(_('Zones with FullCone rules loaded (%s)').format(state.active_zones.join(', ')));
 	if (state.error)
@@ -91,12 +91,15 @@ return view.extend({
 		function showState(current) {
 			ipv4.checked = current.ipv4.enabled;
 			ipv6.checked = current.ipv6.enabled;
-			var rows = [];
-			if (current.legacy)
-				rows.push(E('p', {}, _('Saving switches the previous address and port range rules to zone-based settings.')));
+			var rows = [], legacyStatus;
+			if (current.legacy) {
+				legacyStatus = current.legacy_active ? _('Previous IPv4 address and port range rules are loaded.') :
+					_('Previous IPv4 address and port range rules are missing or incomplete.');
+				rows.push(E('p', {}, _('Saving removes the previous IPv4 range rules. Select IPv4 to apply zone rules, or leave it off to disable IPv4 FullCone.')));
+			}
 			if (!current.loaded)
 				rows.push(E('p', {}, _('Kernel module is not loaded')));
-			rows.push(familyField(_('IPv4 FullCone NAT'), ipv4, current.ipv4),
+			rows.push(familyField(_('IPv4 FullCone NAT'), ipv4, current.ipv4, legacyStatus),
 				familyField(_('IPv6 FullCone NAT'), ipv6, current.ipv6));
 			dom.content(fields, rows);
 			fields.hidden = false;
