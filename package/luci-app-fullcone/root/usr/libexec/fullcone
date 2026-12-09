@@ -4,6 +4,7 @@ set -e
 
 directory=/etc/openwrt-fullcone
 program=/usr/libexec/fullcone
+runtime=/var/run/openwrt-fullcone
 include=firewall.openwrt_fullcone
 legacy_sections='fullcone_srcnat fullcone_dstnat fullcone_forward'
 
@@ -13,13 +14,14 @@ fail() {
 }
 
 rules() {
-    ucode - "$1" <<'UCODE'
+    ucode - "$1" "$runtime" <<'UCODE'
 'use strict';
 
 const fs = require('fs');
 const fw4 = require('fw4');
 const uci = require('uci').cursor();
 const mode = ARGV[0];
+const runtime = ARGV[1];
 
 const messages = {
     firewall_unavailable: 'The live firewall rules could not be read.',
@@ -27,7 +29,8 @@ const messages = {
     zone_layout: 'The firewall zone does not have the expected NAT and traffic policy chains.',
     masquerade_position: 'No safe position before the masquerade rule was found.',
     missing_rules: 'FullCone rules did not load. Check the system log.',
-    unexpected_rules: 'FullCone rules are incomplete or out of order. Check the system log.'
+    unexpected_rules: 'FullCone rules are incomplete or out of order. Check the system log.',
+    disabled_rules: 'FullCone rules are still loaded for this disabled address family.'
 };
 
 function ingress(rule) {
@@ -84,13 +87,6 @@ function same_family(rule, family) {
     return !fixed || fixed == family;
 }
 
-function masquerade_anchor(chain, family) {
-    for (let rule in chain.rules)
-        if (has_statement(rule, 'masquerade') && same_family(rule, family))
-            return rule_family(rule) == family ? rule : null;
-    return null;
-}
-
 function last_rule(chain, predicate) {
     let matches = filter(chain.rules, predicate);
     return matches[length(matches) - 1];
@@ -106,7 +102,8 @@ function reachable(chains, base, hook, chain) {
 
 function accepts_dnat(rule) {
     return has_statement(rule, 'accept') &&
-        !!filter(rule.expr, expr => expr.match?.left?.ct?.key == 'status' && expr.match.right == 'dnat')[0];
+        !!filter(rule.expr, expr => expr.match?.left?.ct?.key == 'status' &&
+            (expr.match.op == 'in' || expr.match.op == '==') && expr.match.right == 'dnat')[0];
 }
 
 function native_dnat_accept(rule) {
@@ -122,19 +119,37 @@ function rule_group(zone, family, chain, direction, matches, before, after) {
     return { chain, direction, name: label(zone, family, direction), matches, before, after };
 }
 
-function zone_plan(zone, family, chains) {
+function zone_plan(zone, family, chains, selectors_by_handle) {
     let source = chains['srcnat_' + zone.name];
     if (!source || !reachable(chains, 'srcnat', 'postrouting', source) || chains.dstnat?.hook != 'prerouting')
         return { issue: 'zone_layout' };
 
-    let anchor = masquerade_anchor(source, family);
+    let anchors = filter(source.rules, rule => has_statement(rule, 'masquerade') && same_family(rule, family));
     let explicit_snat = last_rule(source, rule => has_statement(rule, 'snat') && same_family(rule, family));
-    if (!anchor || (explicit_snat && explicit_snat.position >= anchor.position))
+    if (!length(anchors) || (explicit_snat && explicit_snat.position >= anchors[0].position))
         return { issue: 'masquerade_position' };
 
     let af = 'meta nfproto ' + fw4.nfproto(family);
-    let groups = [rule_group(zone, family, source, 'SNAT', [af + ' counter fullcone'], anchor, explicit_snat)];
-    let incoming = af + ' meta l4proto udp counter fullcone';
+    let udp = 'meta l4proto udp counter fullcone';
+    let groups = [];
+    let previous = explicit_snat;
+    for (let anchor in anchors) {
+        if (rule_family(anchor) != family || filter(anchor.expr, expr =>
+            !expr.match && type(expr.counter) != 'object' &&
+            !(exists(expr, 'masquerade') && expr.masquerade == null))[0] ||
+            (mode == 'render' && !selectors_by_handle[anchor.handle]))
+            return { issue: 'masquerade_position' };
+        let scope = selectors_by_handle[anchor.handle] || af;
+        let outgoing = has_statement(anchor, 'counter')
+            ? 'meta l4proto udp ' + scope + ' fullcone' : scope + ' ' + udp;
+        let group = rule_group(zone, family, source, 'SNAT',
+            [outgoing], anchor, previous);
+        if (length(groups))
+            group.name += ' ' + (length(groups) + 1);
+        push(groups, group);
+        previous = anchor;
+    }
+    let incoming = af + ' ' + udp;
     let dest = chains['dstnat_' + zone.name];
     let selectors = [];
     // A reload can leave an empty zone chain after the last redirect is removed.
@@ -176,6 +191,16 @@ function command(group, match) {
     return sprintf('add rule inet fw4 %s %s comment %s\n', group.chain.name, match, fw4.quote(group.name, true));
 }
 
+function udp_match(expr) {
+    return expr.match?.left?.meta?.key == 'l4proto' && expr.match.op == '==' && expr.match.right == 'udp';
+}
+
+function nat_scope(rule) {
+    // nft may omit the explicit family match when an address match already fixes it.
+    return sprintf('%J', filter(rule.expr, expr => expr.match && !udp_match(expr) &&
+        expr.match.left?.meta?.key != 'nfproto'));
+}
+
 function check_rules(groups, family) {
     let missing = false;
     let present = false;
@@ -191,11 +216,10 @@ function check_rules(groups, family) {
         if (length(found) != length(group.matches))
             return 'unexpected_rules';
         for (let rule in found) {
-            let udp = filter(rule.expr, expr => expr.match?.left?.meta?.key == 'l4proto' &&
-                expr.match.op == '==' && expr.match.right == 'udp')[0];
             let ingress_match = scoped && filter(rule.expr, expr =>
                 expr.match?.left?.meta?.key == 'iifname' || payload(expr.match?.left)?.field == 'saddr')[0];
-            if (rule_family(rule) != family || (group.direction != 'SNAT' && !udp) ||
+            if (rule_family(rule) != family || !filter(rule.expr, udp_match)[0] ||
+                (group.direction == 'SNAT' && nat_scope(rule) != nat_scope(group.before)) ||
                 (scoped && !ingress_match) ||
                 (nat ? !has_statement(rule, 'fullcone') : !accepts_dnat(rule)) ||
                 (group.before && rule.position >= group.before.position) ||
@@ -219,12 +243,33 @@ function table_rules() {
     if (!pipe)
         return null;
     let data = pipe.read('all');
-    pipe.close();
-    return decode(data)?.nftables;
+    return pipe.close() == 0 ? decode(data)?.nftables : null;
 }
 
+function masquerade_selectors() {
+    // The patched nft accepts FullCone in text input only. Reuse the live rule's
+    // selectors verbatim, including fw4 address sets, exclusions and masks.
+    let pipe = fs.popen('nft --stateless --handle --terse list table inet fw4 2>/dev/null', 'r');
+    let selectors = {}, line;
+    while (pipe && (line = pipe.read('line')) != null) {
+        let parts = match(trim(line), /^(.+) masquerade( comment ".*")? # handle ([0-9]+)$/);
+        if (parts)
+            selectors[parts[3]] = parts[1];
+    }
+    return pipe && pipe.close() == 0 ? selectors : {};
+}
+
+let applying = false;
+if (mode == 'status') {
+    let lock = fs.open(runtime + '/lock', 'r');
+    if (lock) {
+        applying = !lock.lock('sn');
+        lock.close();
+    }
+}
 let state = decode(fs.readfile('/var/run/fw4.state'));
 let entries = table_rules();
+let selectors = mode == 'render' ? masquerade_selectors() : {};
 let available = type(state?.zones) == 'array' && type(entries) == 'array';
 let chains = {};
 let legacy_loaded = false;
@@ -249,15 +294,17 @@ for (let family in [4, 6]) {
     let result = { enabled, zones: [], active_zones: [], issues: {} };
     status[flag] = result;
 
-    if (!enabled) {
-        let prefix = 'OpenWrt FullCone ' + fw4.nfproto(family, true) + ' ';
-        if (mode == 'verify' && filter(entries || [], entry => index(entry.rule?.comment || '', prefix) == 0)[0])
-            push(errors, sprintf('FullCone %s still has rules after being disabled.', fw4.nfproto(family, true)));
-        continue;
-    }
     if (!available) {
         result.error = 'firewall_unavailable';
         push(errors, messages[result.error]);
+        continue;
+    }
+    if (!enabled) {
+        let prefix = 'OpenWrt FullCone ' + fw4.nfproto(family, true) + ' ';
+        if (filter(entries, entry => index(entry.rule?.comment || '', prefix) == 0)[0]) {
+            result.error = 'disabled_rules';
+            push(errors, messages[result.error]);
+        }
         continue;
     }
 
@@ -267,7 +314,7 @@ for (let family in [4, 6]) {
             continue;
 
         push(result.zones, zone.name);
-        let plan = status.loaded ? zone_plan(zone, family, chains) : { issue: 'module_unavailable' };
+        let plan = status.loaded ? zone_plan(zone, family, chains, selectors) : { issue: 'module_unavailable' };
         let issue = plan.issue || check_rules(plan.groups, family);
         if (!issue) {
             push(result.active_zones, zone.name);
@@ -283,7 +330,10 @@ for (let family in [4, 6]) {
 }
 
 if (mode == 'status') {
-    status.legacy = uci.get('firewall', 'fullcone_srcnat', 'enabled') == '1';
+    status.applying = applying;
+    let last = decode(fs.readfile(runtime + '/result'));
+    status.last_apply = last ? { id: last.id, code: last.code } : null;
+    status.legacy = legacy_loaded || uci.get('firewall', 'fullcone_srcnat', 'enabled') == '1';
     status.enabled = status.ipv4.enabled || status.ipv6.enabled || status.legacy;
     status.active = !!(length(status.ipv4.active_zones) || length(status.ipv6.active_zones) || legacy_loaded);
     printf('%J\n', status);
@@ -394,6 +444,7 @@ apply() {
         uci set "$include.type=script"
         uci set "$include.path=$program"
         uci set "$include.fw4_compatible=1"
+        uci -q delete "$include.enabled" || :
     fi
 
     fw4 check >&2
@@ -404,6 +455,43 @@ apply() {
     rules verify
 }
 
+record_apply() {
+    # The child keeps errexit for rollback. Only the parent owns the lock, so
+    # a daemon launched by a firewall include cannot keep the transaction open.
+    set +e
+    (set -e; apply "$@") 9>&- >"$runtime/output" 2>&1
+    code=$?
+    set -e
+    . /usr/share/libubox/jshn.sh
+    json_init
+    json_add_int id "$$"
+    json_add_int code "$code"
+    if [ "$code" -ne 0 ]; then
+        detail=$(tail -c 4096 "$runtime/output")
+        json_add_string output "$detail"
+        logger -t fullcone "$detail" || :
+    fi
+    cat "$runtime/output" >&2
+    rm -f "$runtime/output"
+    json_dump > "$runtime/result.tmp"
+    mv "$runtime/result.tmp" "$runtime/result"
+    return "$code"
+}
+
+submit() {
+    umask 077
+    mkdir -p "$runtime"
+    exec 9>>"$runtime/lock"
+    flock -n 9 || fail 'Another FullCone apply is already in progress.'
+    rm -f "$runtime/result"
+    if [ "$1" = start ]; then
+        record_apply "$2" "$3" </dev/null >/dev/null 2>&1 &
+        printf '%s\n' "$$"
+    else
+        record_apply "$2" "$3"
+    fi
+}
+
 if [ "${ACTION:-}" = includes ]; then
     reload_rules
     exit $?
@@ -411,13 +499,13 @@ fi
 
 case "${1:-}" in
     status) rules status ;;
-    apply)
+    apply|start)
         [ "$#" = 3 ] || fail 'Usage: fullcone apply IPV4 IPV6 (0 or 1)'
         case "$2:$3" in
-            0:0|0:1|1:0|1:1) apply "$2" "$3" ;;
+            0:0|0:1|1:0|1:1) submit "$1" "$2" "$3" ;;
             *) fail 'IPv4 and IPv6 switches must be 0 or 1.' ;;
         esac
         ;;
-    disable) apply 0 0 ;;
+    disable) submit apply 0 0 ;;
     *) fail 'Usage: fullcone {status|apply IPV4 IPV6|disable}' ;;
 esac

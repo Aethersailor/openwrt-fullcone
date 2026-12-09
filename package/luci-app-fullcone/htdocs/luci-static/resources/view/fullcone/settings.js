@@ -1,17 +1,26 @@
 'use strict';
 'require view';
 'require rpc';
-'require ui';
+'require dom';
+'require poll';
 
 var status = rpc.declare({
 	object: 'luci.fullcone',
-	method: 'status'
+	method: 'status',
+	reject: true
 });
 
-var apply = rpc.declare({
+var start = rpc.declare({
 	object: 'luci.fullcone',
-	method: 'apply',
-	params: [ 'ipv4', 'ipv6' ]
+	method: 'start',
+	params: [ 'ipv4', 'ipv6' ],
+	reject: true
+});
+
+var readResult = rpc.declare({
+	object: 'luci.fullcone',
+	method: 'result',
+	reject: true
 });
 
 var issues = {
@@ -20,8 +29,13 @@ var issues = {
 	zone_layout: _('The firewall zone does not have the expected NAT and traffic policy chains.'),
 	masquerade_position: _('No safe position before the masquerade rule was found.'),
 	missing_rules: _('FullCone rules did not load. Check the system log.'),
-	unexpected_rules: _('FullCone rules are incomplete or out of order. Check the system log.')
+	unexpected_rules: _('FullCone rules are incomplete or out of order. Check the system log.'),
+	disabled_rules: _('FullCone rules are still loaded for this disabled address family.')
 };
+
+function readState() {
+	return status().catch(function(error) { return { readError: error.message }; });
+}
 
 function familyField(title, input, state) {
 	var details = [];
@@ -36,7 +50,7 @@ function familyField(title, input, state) {
 		if (!state.enabled)
 			details.push(_('Disabled'));
 		else if (!state.zones.length)
-			details.push(_('No firewall zone has masquerading enabled for this address family.'));
+			details.push(_('Enabled, but no matching firewall zone uses masquerading for this address family.'));
 		else
 			details.push(_('Configured, but inactive'));
 	}
@@ -44,7 +58,7 @@ function familyField(title, input, state) {
 	return E('div', { 'class': 'cbi-value' }, [
 		E('label', { 'class': 'cbi-value-title', 'for': input.id }, title),
 		E('div', { 'class': 'cbi-value-field' }, [ input ].concat(details.map(function(detail) {
-			return E('p', { 'class': 'cbi-value-description' }, detail);
+			return E('p', { 'class': 'cbi-value-description' }, [ detail ]);
 		})))
 	]);
 }
@@ -54,54 +68,95 @@ return view.extend({
 	handleSaveApply: null,
 	handleReset: null,
 
-	load: function() {
-		return status();
-	},
+	load: readState,
 
 	render: function(state) {
+		var writable = L.hasViewPermission();
 		var ipv4 = E('input', { 'id': 'fullcone-ipv4', 'type': 'checkbox' });
 		var ipv6 = E('input', { 'id': 'fullcone-ipv6', 'type': 'checkbox' });
-		ipv4.checked = state.ipv4.enabled;
-		ipv6.checked = state.ipv6.enabled;
-
+		var fields = E('div', { 'class': 'cbi-section' });
+		var feedback = E('div', { 'role': 'status', 'aria-live': 'polite' });
+		var submittedId = null, submitMessage = '';
 		var save = E('button', {
-			'class': 'btn cbi-button cbi-button-apply',
-			'click': ui.createHandlerFn(this, async function() {
-				try {
-					var result = await apply(+ipv4.checked, +ipv6.checked);
-					if (result.code === 0) {
-						location.reload();
-						return;
-					}
-
-					ui.addNotification(_('FullCone NAT'), [
-						E('p', {}, _('Could not apply the FullCone settings.')),
-						E('pre', { 'style': 'white-space: pre-wrap' }, [ result.output || '' ])
-					], 'danger');
-				} catch (error) {
-					ui.addNotification(_('FullCone NAT'),
-						E('p', {}, [ _('Could not reach the FullCone configuration service.'), ' ', error.message ]),
-						'danger');
-				}
-			})
+			'class': 'btn cbi-button cbi-button-apply', 'type': 'button', 'disabled': true, 'click': submit
 		}, _('Save & Apply'));
 
-		var fields = [
-			familyField(_('IPv4 FullCone NAT'), ipv4, state.ipv4),
-			familyField(_('IPv6 FullCone NAT'), ipv6, state.ipv6)
-		];
+		function waitForState(message) {
+			ipv4.disabled = ipv6.disabled = save.disabled = true;
+			save.classList.add('spinning');
+			fields.hidden = true;
+			dom.content(feedback, [ message ]);
+		}
 
-		if (state.legacy)
-			fields.unshift(E('p', {}, _('Saving switches the previous address and port range rules to zone-based settings.')));
-		if (!state.loaded && !state.enabled)
-			fields.unshift(E('p', {}, _('Kernel module is not loaded')));
+		function showState(current) {
+			ipv4.checked = current.ipv4.enabled;
+			ipv6.checked = current.ipv6.enabled;
+			var rows = [];
+			if (current.legacy)
+				rows.push(E('p', {}, _('Saving switches the previous address and port range rules to zone-based settings.')));
+			if (!current.loaded)
+				rows.push(E('p', {}, _('Kernel module is not loaded')));
+			rows.push(familyField(_('IPv4 FullCone NAT'), ipv4, current.ipv4),
+				familyField(_('IPv6 FullCone NAT'), ipv6, current.ipv6));
+			dom.content(fields, rows);
+			fields.hidden = false;
+			ipv4.disabled = ipv6.disabled = save.disabled = !writable;
+			save.classList.remove('spinning');
+		}
+
+		async function update(current) {
+			if (current.readError || current.applying) {
+				waitForState(current.readError ? [_('Could not read the current firewall state. Retrying.'), current.readError].join(' ') :
+					_('Applying settings. Waiting for the firewall to finish reloading.'));
+				poll.add(refresh, 2);
+				return;
+			}
+
+			poll.remove(refresh);
+			var last = current.last_apply, message = submitMessage, detail;
+			if (!message && submittedId != null && last?.id !== submittedId)
+				message = _('Could not confirm this request. The current firewall state is shown below.');
+			if (!message && last && last.code !== 0) {
+				message = _('The last apply failed. The current firewall state is shown below.');
+				if (writable) {
+					var result = await readResult().catch(function() { return null; });
+					if (result?.id === last.id)
+						detail = result.output;
+				}
+			}
+			dom.content(feedback, detail ? [ E('p', {}, [ message ]),
+				E('pre', { 'style': 'white-space: pre-wrap' }, [ detail ]) ] : [ message ]);
+			submittedId = null;
+			submitMessage = '';
+			showState(current);
+		}
+
+		async function refresh() {
+			return update(await readState());
+		}
+
+		async function submit() {
+			waitForState(_('Applying settings. Waiting for the firewall to finish reloading.'));
+			try {
+				var result = await start(+ipv4.checked, +ipv6.checked);
+				if (result.code === 0)
+					submittedId = result.id;
+				else
+					submitMessage = [_('Could not apply the FullCone settings.'), result.output].join(' ');
+			} catch (error) {
+				submitMessage = _('Could not confirm this request. The current firewall state is shown below.');
+			}
+			await refresh();
+		}
+
+		update(state);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('FullCone NAT')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Apply FullCone NAT to UDP in firewall zones with masquerading enabled for the selected address family.')),
-			E('div', { 'class': 'cbi-section' }, fields),
-			E('div', { 'class': 'cbi-page-actions' }, [ save ])
+			feedback, fields,
+			writable ? E('div', { 'class': 'cbi-page-actions' }, [ save ]) : ''
 		]);
 	}
 });

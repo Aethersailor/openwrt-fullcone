@@ -36,8 +36,20 @@ msgstr "内核模块尚未加载"
 msgid "Could not apply the FullCone settings."
 msgstr "无法应用 FullCone 设置。"
 
-msgid "Could not reach the FullCone configuration service."
-msgstr "无法连接 FullCone 配置服务。"
+msgid "Applying settings. Waiting for the firewall to finish reloading."
+msgstr "正在应用设置，等待防火墙重载完成。"
+
+msgid "Could not read the current firewall state. Retrying."
+msgstr "暂时无法读取防火墙状态，正在重试。"
+
+msgid "Could not confirm this request. The current firewall state is shown below."
+msgstr "未能确认本次请求的结果。下方显示防火墙当前的实际状态。"
+
+msgid "The last apply failed. The current firewall state is shown below."
+msgstr "上次应用设置失败。下方显示防火墙当前的实际状态。"
+
+msgid "FullCone rules are still loaded for this disabled address family."
+msgstr "此地址族已停用，但防火墙中仍有 FullCone 规则。"
 
 msgid "The live firewall rules could not be read."
 msgstr "无法读取当前防火墙规则。"
@@ -57,5 +69,5 @@ msgstr "全锥形 NAT 规则不完整或顺序异常。详情见系统日志。"
 msgid "%s (%s)"
 msgstr "%s（%s）"
 
-msgid "No firewall zone has masquerading enabled for this address family."
-msgstr "没有防火墙区域启用此地址族的地址伪装。"
+msgid "Enabled, but no matching firewall zone uses masquerading for this address family."
+msgstr "开关已启用，当前没有匹配此地址族且启用地址伪装的防火墙区域。"

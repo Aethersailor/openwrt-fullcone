@@ -11,6 +11,8 @@
 		"write": {
 			"ubus": {
 				"luci.fullcone": [
+					"start",
+					"result",
 					"apply",
 					"disable"
 				]
