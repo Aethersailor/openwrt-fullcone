@@ -5,7 +5,8 @@ trap 'printf "Failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 source "$repo/scripts/download.sh"
-plan=${1:?build plan required}
+source "$repo/scripts/package-revisions.sh"
+plan=$(realpath -- "${1:?build plan required}")
 out=$(realpath -m "${2:?output directory required}")
 mkdir -p "$out"
 work=$(mktemp -d)
@@ -22,7 +23,17 @@ arch=$(jq -er .arch "$plan")
 sdk_file=$(jq -er .sdk "$plan")
 imm_commit=$(jq -er .immortalwrt.commit "$plan")
 imm_digest=$(jq -er .immortalwrt.sha256 "$plan")
-release_bump=$((100 + ${GITHUB_RUN_NUMBER:-0}))
+project=${GITHUB_REPOSITORY:-Aethersailor/openwrt-fullcone}
+previous_tag=$(latest_batch "$project" "$version" "$(jq -er .target_id "$plan")")
+previous="$work/previous"
+if [[ -n $previous_tag ]]; then
+    gh release download "$previous_tag" --repo "$project" --dir "$previous"
+    (cd "$previous"; sha256sum -c SHA256SUMS)
+    jq -e --arg tag "$previous_tag" --arg arch "$arch" --slurpfile plan "$plan" \
+        '.tag == $tag and .arch == $arch and .target == $plan[0].target and .channel == $plan[0].channel' \
+        "$previous/manifest.json" >/dev/null
+fi
+unset GH_TOKEN
 
 imm="$work/immortalwrt"
 imm_input=$(bash "$repo/scripts/immortalwrt.sh" "$version" "$imm" "$imm_commit")
@@ -51,6 +62,10 @@ download_sdk "$(jq -er .sdk_url "$plan")" "$(jq -er .sdk_alternative "$plan")"
 tar --zstd -xf "$work/$sdk_file" -C "$work"
 rm -- "$work/$sdk_file"
 cd "$work/${sdk_file%.tar.zst}"
+apk="$PWD/staging_dir/host/bin/apk"
+if [[ -n $previous_tag ]]; then
+    "$apk" --keys-dir "$repo/keys" verify "$previous/"*.apk
+fi
 
 sdk_base=$(awk '$1 == "src-git" && $2 == "--root=package" && $3 == "base" { print $4 }' \
     feeds.conf.default)
@@ -72,16 +87,22 @@ mapfile -t kernel_config < <(find build_dir -path "*/linux-$linux_version/.confi
 grep -Fx 'CONFIG_NF_CONNTRACK_EVENTS=y' "${kernel_config[0]}"
 
 mkdir "$work/fullcone"
-cp -a "$repo/package/fullconenat-nft" "$work/fullcone/"
-ln -s "$repo/package/luci-app-fullcone" "$work/fullcone/luci-app-fullcone"
+cp -a "$repo/package/fullconenat-nft" "$repo/package/luci-app-fullcone" "$work/fullcone/"
+app_version=$(luci_version luci-app-fullcone . ':(exclude)po')
+po_version=$(luci_version luci-i18n-fullcone-zh-cn po)
+sed -i "/^include .*\/luci.mk/i PKG_SRC_VERSION:=$app_version\nPKG_PO_VERSION:=$po_version" \
+    "$work/fullcone/luci-app-fullcone/Makefile"
 module="$work/fullcone/fullconenat-nft"
 imm_module="$imm/package/network/utils/fullconenat-nft"
 cp -- "$imm_module/patches/"*.patch "$module/patches/"
 # Keep the official-kernel notifier fix after the ImmortalWrt module patches.
 mv -- "$module/patches/020-preserve-conntrack-notifier.patch" "$module/patches/999-preserve-conntrack-notifier.patch"
 sed -i -E '/^PKG_(SOURCE_URL|SOURCE_DATE|SOURCE_VERSION|MIRROR_HASH):=/d' "$module/Makefile"
-sed -i -e "/^PKG_SOURCE_PROTO:=git/r $imm/module-source" \
-    -e "s/^PKG_RELEASE:=4$/PKG_RELEASE:=$((4 + release_bump))/" "$module/Makefile"
+sed -i "/^PKG_SOURCE_PROTO:=git/r $imm/module-source" "$module/Makefile"
+source_date=$(sed -n 's/^PKG_SOURCE_DATE:=//p' "$imm/module-source")
+source_commit=$(sed -n 's/^PKG_SOURCE_VERSION:=//p' "$imm/module-source")
+set_package_release "$module/Makefile" kmod-nft-fullcone \
+    "${linux_version/-rc/_rc}.${source_date//-/.}~${source_commit:0:8}"
 
 cat > feeds.conf <<EOF
 src-git --root=package base https://github.com/openwrt/openwrt.git^$sdk_commit
@@ -95,14 +116,13 @@ EOF
 [[ $(git -C feeds/luci rev-parse HEAD) == "$luci_commit" ]]
 [[ $(git -C feeds/packages rev-parse HEAD) == "$packages_commit" ]]
 
-for recipe in libs/libnftnl network/utils/nftables; do
-    name=${recipe##*/}
+for entry in 'libs/libnftnl libnftnl11' 'network/utils/nftables nftables-json'; do
+    read -r recipe name <<< "$entry"
     directory="feeds/base/$recipe"
     mkdir -p "$directory/patches"
     cp -- "$imm/package/$recipe/patches/"*.patch "$directory/patches/"
-    release=$(sed -n 's/^PKG_RELEASE:=\([0-9]\+\)$/\1/p' "$directory/Makefile")
-    [[ $release =~ ^[0-9]+$ ]]
-    sed -i "s/^PKG_RELEASE:=$release$/PKG_RELEASE:=$((release + release_bump))/" "$directory/Makefile"
+    upstream=$(sed -n 's/^PKG_VERSION:=//p' "$directory/Makefile")
+    set_package_release "$directory/Makefile" "$name" "$upstream"
 done
 
 libnftnl=feeds/base/libs/libnftnl/Makefile
@@ -131,14 +151,18 @@ done
 make -j"$(nproc)" V=s package/fullconenat-nft/compile \
     package/libnftnl/compile package/nftables/compile package/luci-app-fullcone/compile
 
-apk=staging_dir/host/bin/apk
 for name in kmod-nft-fullcone libnftnl11 nftables-json luci-app-fullcone luci-i18n-fullcone-zh-cn; do
     mapfile -t candidates < <(find bin -type f -name "$name-[0-9]*.apk")
     if [[ ${#candidates[@]} != 1 ]]; then
         echo "Expected exactly one $name APK, got ${#candidates[@]}." >&2
         exit 1
     fi
-    file=${candidates[0]}
+    file=$(package_to_publish "$name" "${candidates[0]}")
+    reused_from=
+    if [[ $file != "${candidates[0]}" ]]; then
+        reused_from=$previous_tag
+        printf 'Reusing %s from %s\n' "${file##*/}" "$reused_from"
+    fi
     apk_arch=$arch
     [[ $name != luci-* ]] || apk_arch=noarch
     info=$("$apk" adbdump --format json "$file" | jq -cer .info)
@@ -168,13 +192,14 @@ for name in kmod-nft-fullcone libnftnl11 nftables-json luci-app-fullcone luci-i1
     # Keep the manifest and GitHub Release attachment names identical.
     filename=${filename//[^a-zA-Z0-9._-]/.}
     cp -- "$file" "$out/$filename"
-    jq -c --arg file "$filename" '{name, version, arch, depends, file:$file}' \
+    jq -c --arg file "$filename" --arg prior "$reused_from" \
+        '{name, version, arch, depends, file:$file} + (if $prior == "" then {} else {reused_from:$prior} end)' \
         <<< "$info" >> "$work/apk-info.jsonl"
 done
 
-jq --slurpfile packages "$work/apk-info.jsonl" --arg source "$(git -C "$repo" rev-parse HEAD)" \
+jq --slurpfile packages "$work/apk-info.jsonl" --arg source "$(git -C "$repo" rev-parse HEAD)" --arg previous "$previous_tag" \
     --arg commit "$sdk_commit" --arg module_vermagic "$module_vermagic" \
-    '. + {repository_commit:$source, openwrt_commit:$commit, module_vermagic:$module_vermagic,
+    '. + {repository_commit:$source, previous_tag:$previous, openwrt_commit:$commit, module_vermagic:$module_vermagic,
           packages:$packages}' "$plan" > "$out/manifest.json"
 
 cp -- "$repo/keys/openwrt-fullcone.pem" "$repo/scripts/install.sh" \

@@ -33,13 +33,16 @@ for plan in "${plans[@]}"; do
 
     apks=("$bundle/"*.apk)
     [[ ${#apks[@]} == 5 ]]
-    docker run --rm --network none --user "$(id -u):$(id -g)" \
-        -v "$bundle:/batch" -v "$key_dir:/sign:ro" "$signer" \
-        sh -ec '
-            for file in /batch/*.apk; do
-                apk --allow-untrusted adbsign --reset-signatures --sign-key /sign/private.pem "$file"
-            done
-        '
+    mapfile -t fresh < <(jq -r '.packages[] | select(.reused_from == null) | .file' "$plan")
+    if (( ${#fresh[@]} )); then
+        docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$bundle:/batch" -v "$key_dir:/sign:ro" "$signer" \
+            sh -ec '
+                for file do
+                    apk --allow-untrusted adbsign --reset-signatures --sign-key /sign/private.pem "/batch/$file"
+                done
+            ' sh "${fresh[@]}"
+    fi
     docker run --rm --network none \
         -v "$bundle:/batch:ro" -v "$repo/keys:/keys:ro" "$signer" \
         sh -c 'apk --keys-dir /keys verify /batch/*.apk'

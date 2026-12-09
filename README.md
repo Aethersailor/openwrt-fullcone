@@ -57,6 +57,8 @@ sh install.sh --luci
 
 [GitHub Actions](https://github.com/Aethersailor/openwrt-fullcone/actions/workflows/build.yml) 定时检查官方 SDK 和 ImmortalWrt 的 FullCone 补丁。正式版对应 ImmortalWrt 同系列分支，主线 SNAPSHOT 对应 `master`。源提交固定后再构建，SDK、相关补丁或本仓库配方发生变化时发布新批次。发布完成后由私有源工作流同步索引。
 
+每个 APK 单独定版。构建时对照同渠道、同目标最近发布的签名包，比较安装文件、权限、依赖和安装脚本等内容。内容相同且仍高于同版官方包时，直接复用原签名 APK，清单中的 `reused_from` 记录来源批次。同一上游版本的底层包有变化时递增修订号，内核 ABI 依赖变化也会更新内核模块包。LuCI 主包和中文包分别比较，单改翻译只更新中文包。
+
 内核模块跟随 ImmortalWrt 锁定的 [nft-fullcone 源码](https://github.com/fullcone-nat-nftables/nft-fullcone) 和相关补丁，保留官方 OpenWrt 单通知器内核的 [conntrack 适配](https://github.com/Aethersailor/openwrt-fullcone/blob/main/package/fullconenat-nft/patches/020-preserve-conntrack-notifier.patch)。`libnftnl` 和 `nftables` 采用对应官方 SDK 中的版本和打包配方，并应用 ImmortalWrt 的 FullCone 补丁。
 
 源码适配参考了 [akorshun/fullcone-openwrt](https://github.com/akorshun/fullcone-openwrt)，SDK 构建流程参考了 [jesset/fullcone-openwrt](https://github.com/jesset/fullcone-openwrt)。Release 清单记录 SDK 校验值、OpenWrt 提交、ImmortalWrt 补丁出处和本仓库提交。
