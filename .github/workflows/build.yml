@@ -39,7 +39,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CHANNEL: ${{ inputs.channel || 'both' }}
+          CHANNEL: ${{ github.event_name == 'schedule' && 'release' || inputs.channel || 'both' }}
           TARGET: ${{ inputs.target || 'all' }}
         run: |
           plan_dir="$RUNNER_TEMP/fullcone-plan"
