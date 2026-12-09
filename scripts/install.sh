@@ -24,7 +24,8 @@ board=$(ubus call system board)
 target=$(printf '%s\n' "$board" | jsonfilter -e '@.release.target')
 version=$(printf '%s\n' "$board" | jsonfilter -e '@.release.version')
 revision=$(printf '%s\n' "$board" | jsonfilter -e '@.release.revision')
-arch=$(apk --print-arch)
+. /etc/openwrt_release
+arch=$DISTRIB_ARCH
 kernel=$(apk list --installed --manifest kernel)
 kernel=${kernel#kernel }
 

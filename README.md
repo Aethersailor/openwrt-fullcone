@@ -20,7 +20,7 @@ R66S 和 NanoPi R2S 使用 `rockchip/armv8` 批次。根据设备的目标、固
 ## 安装
 
 1. 运行 `ubus call system board` 和 `apk list --installed --manifest kernel`，在 [Releases](https://github.com/Aethersailor/openwrt-fullcone/releases) 选择匹配批次。
-2. 下载同批 APK、`manifest.json`、`SHA256SUMS`、`openwrt-fullcone.pem` 和 `install.sh` 到同一目录。
+2. 将同批次的五个 APK、`fullcone`、`install.sh`、`manifest.json`、`openwrt-fullcone.pem` 和 `SHA256SUMS` 下载到同一目录。
 3. 从该目录运行安装脚本。脚本核对固件、架构、内核依赖、校验值和签名。
 
 ```sh
